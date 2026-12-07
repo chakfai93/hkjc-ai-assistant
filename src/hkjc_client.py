@@ -15,82 +15,117 @@ logger = logging.getLogger(__name__)
 
 HKJC_GRAPHQL_URL = "https://info.cld.hkjc.com/graphql/base/"
 
-# Verified HKJC Football GraphQL query for matches offering HDC (讓球盤)
-HKJC_HDC_QUERY = """
-query matchList(
-  $startIndex: Int
-  $endIndex: Int
-  $startDate: String
-  $endDate: String
-  $matchIds: [String]
-  $tournIds: [String]
-  $fbOddsTypes: [FBOddsType]!
-  $fbOddsTypesM: [FBOddsType]!
-  $inplayOnly: Boolean
-  $featuredMatchesOnly: Boolean
-  $frontEndIds: [String]
-  $earlySettlementOnly: Boolean
-  $showAllMatch: Boolean
-) {
-  matches(
-    startIndex: $startIndex
-    endIndex: $endIndex
-    startDate: $startDate
-    endDate: $endDate
-    matchIds: $matchIds
-    tournIds: $tournIds
-    fbOddsTypes: $fbOddsTypesM
-    inplayOnly: $inplayOnly
-    featuredMatchesOnly: $featuredMatchesOnly
-    frontEndIds: $frontEndIds
-    earlySettlementOnly: $earlySettlementOnly
-    showAllMatch: $showAllMatch
-  ) {
-    id
-    frontEndId
-    matchDate
-    kickOffTime
-    status
-    homeTeam {
-      name_ch
-      name_en
-    }
-    awayTeam {
-      name_ch
-      name_en
-    }
-    tournament {
-      code
-      name_ch
-      name_en
-    }
-    poolInfo {
-      normalPools
-      sellingPools
-      definedPools
-    }
-    foPools(fbOddsTypes: $fbOddsTypes) {
-      oddsType
+# Exact whitelisted HKJC Football GraphQL query (do NOT strip fields — HKJC enforces query whitelisting)
+HKJC_HDC_QUERY = """query matchList($startIndex: Int, $endIndex: Int,$startDate: String, $endDate: String, $matchIds: [String], $tournIds: [String], $fbOddsTypes: [FBOddsType]!, $fbOddsTypesM: [FBOddsType]!, $inplayOnly: Boolean, $featuredMatchesOnly: Boolean, $frontEndIds: [String], $earlySettlementOnly: Boolean, $showAllMatch: Boolean) {
+    matches(startIndex: $startIndex,endIndex: $endIndex, startDate: $startDate, endDate: $endDate, matchIds: $matchIds, tournIds: $tournIds, fbOddsTypes: $fbOddsTypesM, inplayOnly: $inplayOnly, featuredMatchesOnly: $featuredMatchesOnly, frontEndIds: $frontEndIds, earlySettlementOnly: $earlySettlementOnly, showAllMatch: $showAllMatch) {
+      id
+      frontEndId
+      matchDate
+      kickOffTime
       status
-      lines {
+      updateAt
+      sequence
+      esIndicatorEnabled
+      homeTeam {
+        id
+        name_en
+        name_ch
+      }
+      awayTeam {
+        id
+        name_en
+        name_ch
+      }
+      tournament {
+        id
+        frontEndId
+        nameProfileId
+        isInteractiveServiceAvailable
+        code
+        name_en
+        name_ch
+      }
+      isInteractiveServiceAvailable
+      inplayDelay
+      venue {
+        code
+        name_en
+        name_ch
+      }
+      tvChannels {
+        code
+        name_en
+        name_ch
+      }
+      liveEvents {
+        id
+        code
+      }
+      featureStartTime
+      featureMatchSequence
+      poolInfo {
+        normalPools
+        inplayPools
+        sellingPools
+        ntsInfo
+        entInfo
+        definedPools
+      }
+      runningResult {
+        homeScore
+        awayScore
+        corner
+        homeCorner
+        awayCorner
+      }
+      runningResultExtra {
+        homeScore
+        awayScore
+        corner
+        homeCorner
+        awayCorner
+      }
+      adminOperation {
+        remark {
+          typ
+        }
+      }
+      foPools(fbOddsTypes: $fbOddsTypes) {
+        id
         status
-        condition
-        main
+        oddsType
+        instNo
+        inplay
+        name_ch
+        name_en
+        updateAt
+        expectedSuspendDateTime
+        lines {
+          lineId
+          status
+          condition
+          main
+          combinations {
+            combId
+            str
+            status
+            offerEarlySettlement
+            currentOdds
+            selections {
+              selId
+              str
+              name_ch
+              name_en
+            }
+          }
+        }
       }
     }
-  }
-}
-"""
+  }"""
 
 DEFAULT_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json",
-    "Origin": "https://bet.hkjc.com",
-    "Referer": "https://bet.hkjc.com/",
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
 }
 
 
@@ -101,14 +136,14 @@ class HKJCClientError(RuntimeError):
 class HKJCClient:
     """Fetches only the match eligibility list (matches offering HDC) from HKJC."""
 
-    def __init__(self, tz: ZoneInfo, timeout_seconds: float = 20.0) -> None:
+    def __init__(self, tz: ZoneInfo, timeout_seconds: float = 25.0) -> None:
         self.tz = tz
         self.timeout = timeout_seconds
 
     def fetch_hdc_matches(self) -> list[HKJCMatch]:
         """Return all upcoming HKJC football matches with an active HDC (讓球盤) pool."""
         payload = {
-            "operationName": "matchList",
+            "query": HKJC_HDC_QUERY,
             "variables": {
                 "fbOddsTypes": ["HDC"],
                 "fbOddsTypesM": ["HDC"],
@@ -123,7 +158,6 @@ class HKJCClient:
                 "startIndex": None,
                 "endIndex": None,
             },
-            "query": HKJC_HDC_QUERY,
         }
 
         try:
