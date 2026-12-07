@@ -45,16 +45,16 @@ BIG5_TOURNAMENT_KEYWORDS: tuple[str, ...] = (
 )
 
 # Preferred major bookmakers in API-Football v3 (ID -> (name, weight))
-# Higher weight for sharp/Asian-handicap-focused bookmakers
+# Includes sharp Asian Handicap bookies + William Hill (7) for European 1X2 intent tracking
 MAJOR_BOOKMAKERS: dict[int, tuple[str, float]] = {
     4: ("Pinnacle", 1.5),
     8: ("Bet365", 1.3),
     21: ("Sbobet", 1.3),
+    7: ("William Hill", 1.2),
     3: ("Betfair", 1.2),
     2: ("Marathonbet", 1.1),
     11: ("1xBet", 1.0),
     6: ("Bwin", 0.9),
-    7: ("William Hill", 0.9),
     1: ("10Bet", 0.9),
 }
 
@@ -127,13 +127,17 @@ class Settings:
     daytime_start_hour: int = field(default_factory=lambda: _get_int("DAYTIME_START_HOUR", 7))
     daytime_end_hour: int = field(default_factory=lambda: _get_int("DAYTIME_END_HOUR", 23))
 
-    min_bookmakers: int = field(default_factory=lambda: _get_int("MIN_BOOKMAKERS", 2))
-    max_pick_odds: float = field(default_factory=lambda: _get_float("MAX_PICK_ODDS", 1.88))
-    min_pick_odds: float = field(default_factory=lambda: _get_float("MIN_PICK_ODDS", 1.45))
-    exclude_level_ball: bool = field(default_factory=lambda: _get_bool("EXCLUDE_LEVEL_BALL", True))
+    # v2 Deep Analysis & Quota Controls
+    min_bookmakers: int = field(default_factory=lambda: _get_int("MIN_BOOKMAKERS", 1))
+    max_pick_odds: float = field(default_factory=lambda: _get_float("MAX_PICK_ODDS", 2.05))
+    min_pick_odds: float = field(default_factory=lambda: _get_float("MIN_PICK_ODDS", 1.40))
+    exclude_level_ball: bool = field(default_factory=lambda: _get_bool("EXCLUDE_LEVEL_BALL", False))
     exclude_cups: bool = field(default_factory=lambda: _get_bool("EXCLUDE_CUPS", True))
-    min_quant_score: int = field(default_factory=lambda: _get_int("MIN_QUANT_SCORE", 68))
-    min_ai_confidence: int = field(default_factory=lambda: _get_int("MIN_AI_CONFIDENCE", 75))
+    min_quant_score: int = field(default_factory=lambda: _get_int("MIN_QUANT_SCORE", 0))
+    min_ai_confidence: int = field(default_factory=lambda: _get_int("MIN_AI_CONFIDENCE", 76))
+    analyze_every_match: bool = field(default_factory=lambda: _get_bool("ANALYZE_EVERY_MATCH", True))
+    send_skipped_brief: bool = field(default_factory=lambda: _get_bool("SEND_SKIPPED_BRIEF", True))
+    api_daily_budget: int = field(default_factory=lambda: _get_int("API_DAILY_BUDGET", 92))
 
     db_path: str = field(default_factory=lambda: os.getenv("DB_PATH", "data/assistant.db").strip())
     allow_fallback_without_hkjc: bool = field(

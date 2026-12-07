@@ -1,4 +1,4 @@
-"""SQLite storage for tracked matches, odds snapshots, recommendations, and API cache."""
+"""SQLite storage for tracked matches, full-market odds snapshots, recommendations, cache & API quota."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from typing import Iterator, Optional
 from zoneinfo import ZoneInfo
 
 from .models import (
+    Bookmaker1X2Quote,
     BookmakerAHQuote,
+    BookmakerOUQuote,
     OddsSnapshot,
     RecommendationRecord,
     SettlementStatus,
@@ -73,6 +75,14 @@ CREATE TABLE IF NOT EXISTS recommendations (
     profit_units REAL
 );
 
+CREATE TABLE IF NOT EXISTS analyzed_matches (
+    fixture_id INTEGER PRIMARY KEY,
+    decision TEXT NOT NULL,
+    confidence INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    analyzed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS api_cache (
     cache_key TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
@@ -124,7 +134,7 @@ class Database:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
 
-    # ---- KV State ----
+    # ---- KV State & Daily API Quota Tracking ----
     def get_state(self, key: str, default: str = "") -> str:
         with self._connect() as conn:
             row = conn.execute("SELECT value FROM kv_state WHERE key = ?", (key,)).fetchone()
@@ -136,6 +146,45 @@ class Database:
                 "INSERT INTO kv_state (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
+            )
+
+    def get_daily_api_calls(self, now: Optional[datetime] = None) -> int:
+        day_key = f"api_calls:{(now or datetime.now(self.tz)).strftime('%Y-%m-%d')}"
+        return int(self.get_state(day_key, "0") or "0")
+
+    def increment_daily_api_calls(self, now: Optional[datetime] = None) -> int:
+        day_key = f"api_calls:{(now or datetime.now(self.tz)).strftime('%Y-%m-%d')}"
+        current = int(self.get_state(day_key, "0") or "0") + 1
+        self.set_state(day_key, str(current))
+        return current
+
+    # ---- Analyzed Deduplication (Covers both Approved & Skipped briefs) ----
+    def has_been_analyzed(self, fixture_id: int) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM analyzed_matches WHERE fixture_id = ?", (fixture_id,)
+            ).fetchone()
+            if row is not None:
+                return True
+            row2 = conn.execute(
+                "SELECT 1 FROM recommendations WHERE fixture_id = ?", (fixture_id,)
+            ).fetchone()
+            return row2 is not None
+
+    def mark_analyzed(self, fixture_id: int, decision: str, confidence: int, summary: str) -> None:
+        now_iso = datetime.now(self.tz).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO analyzed_matches (fixture_id, decision, confidence, summary, analyzed_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(fixture_id) DO UPDATE SET
+                    decision = excluded.decision,
+                    confidence = excluded.confidence,
+                    summary = excluded.summary,
+                    analyzed_at = excluded.analyzed_at
+                """,
+                (fixture_id, decision, confidence, summary, now_iso),
             )
 
     # ---- API Cache ----
@@ -238,19 +287,41 @@ class Database:
             hkjc_verified=bool(row["hkjc_verified"]),
         )
 
-    # ---- Odds Snapshots ----
+    # ---- Full-Market Odds Snapshots (Backward-compatible JSON format) ----
     def save_odds_snapshot(self, snapshot: OddsSnapshot) -> None:
-        quotes_data = [
-            {
-                "bookmaker_id": q.bookmaker_id,
-                "bookmaker_name": q.bookmaker_name,
-                "weight": q.weight,
-                "home_line": q.home_line,
-                "home_odds": q.home_odds,
-                "away_odds": q.away_odds,
-            }
-            for q in snapshot.quotes
-        ]
+        payload = {
+            "ah": [
+                {
+                    "bookmaker_id": q.bookmaker_id,
+                    "bookmaker_name": q.bookmaker_name,
+                    "weight": q.weight,
+                    "home_line": q.home_line,
+                    "home_odds": q.home_odds,
+                    "away_odds": q.away_odds,
+                }
+                for q in snapshot.quotes
+            ],
+            "euro": [
+                {
+                    "bookmaker_id": e.bookmaker_id,
+                    "bookmaker_name": e.bookmaker_name,
+                    "home_odds": e.home_odds,
+                    "draw_odds": e.draw_odds,
+                    "away_odds": e.away_odds,
+                }
+                for e in snapshot.euro_quotes
+            ],
+            "ou": [
+                {
+                    "bookmaker_id": o.bookmaker_id,
+                    "bookmaker_name": o.bookmaker_name,
+                    "line": o.line,
+                    "over_odds": o.over_odds,
+                    "under_odds": o.under_odds,
+                }
+                for o in snapshot.ou_quotes
+            ],
+        }
         with self._connect() as conn:
             conn.execute(
                 """
@@ -264,7 +335,7 @@ class Database:
                     snapshot.fixture_id,
                     snapshot.stage,
                     snapshot.captured_at.isoformat(),
-                    json.dumps(quotes_data, ensure_ascii=False),
+                    json.dumps(payload, ensure_ascii=False),
                 ),
             )
 
@@ -276,12 +347,24 @@ class Database:
             ).fetchone()
         if not row:
             return None
-        quotes = [BookmakerAHQuote(**item) for item in json.loads(row["quotes_json"])]
+        raw = json.loads(row["quotes_json"])
+        if isinstance(raw, list):
+            # Legacy v1 format
+            ah_quotes = [BookmakerAHQuote(**item) for item in raw]
+            euro_quotes: list[Bookmaker1X2Quote] = []
+            ou_quotes: list[BookmakerOUQuote] = []
+        else:
+            ah_quotes = [BookmakerAHQuote(**item) for item in raw.get("ah", [])]
+            euro_quotes = [Bookmaker1X2Quote(**item) for item in raw.get("euro", [])]
+            ou_quotes = [BookmakerOUQuote(**item) for item in raw.get("ou", [])]
+
         return OddsSnapshot(
             fixture_id=row["fixture_id"],
             stage=row["stage"],
             captured_at=datetime.fromisoformat(row["captured_at"]).astimezone(self.tz),
-            quotes=quotes,
+            quotes=ah_quotes,
+            euro_quotes=euro_quotes,
+            ou_quotes=ou_quotes,
         )
 
     # ---- Recommendations & Settlement ----

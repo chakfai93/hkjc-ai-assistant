@@ -1,4 +1,4 @@
-"""Core orchestrator and APScheduler daemon for automated pre-match analysis and settlement."""
+"""Core orchestrator and APScheduler daemon (v2: 3-stage full-market snapshots + deep AI + skipped briefs)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from .ai_analyzer import GeminiAnalyzer
+from .ai_analyzer import AIAnalyzer
 from .config import BIG5_LEAGUE_IDS, FALLBACK_DAYTIME_LEAGUE_IDS, Settings
 from .db import Database
-from .football_api import APIFootballClient
+from .football_api import APIFootballClient, APIQuotaExceeded
 from .hkjc_client import HKJCClient, HKJCClientError
-from .models import RecommendationRecord, TrackedMatch
+from .models import OddsSnapshot, RecommendationRecord, Side, TrackedMatch
 from .quant_filter import evaluate_quant_signal, format_line
 from .settlement import settle_asian_handicap
 from .team_matcher import is_big5_match, is_eligible_match, match_hkjc_to_fixtures
@@ -27,18 +27,29 @@ from .telegram_bot import TelegramCommandListener, TelegramNotifier, format_stat
 logger = logging.getLogger(__name__)
 
 
+def _side_avg_odds(snapshot: OddsSnapshot, consensus_home_line: float, side: Side, fallback: float) -> float:
+    same_line = [q for q in snapshot.quotes if abs(q.home_line - consensus_home_line) < 1e-6]
+    if not same_line:
+        return fallback
+    tw = sum(q.weight for q in same_line)
+    if tw <= 0:
+        return fallback
+    val = sum((q.home_odds if side == "HOME" else q.away_odds) * q.weight for q in same_line) / tw
+    return round(val, 2)
+
+
 class AssistantOrchestrator:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.db = Database(settings.db_path, settings.tz)
         self.hkjc = HKJCClient(settings.tz)
         self.football_api = APIFootballClient(settings, self.db)
-        self.analyzer = GeminiAnalyzer(settings)
+        self.analyzer = AIAnalyzer(settings)
         self.notifier = TelegramNotifier(settings)
         self.scheduler: Optional[BlockingScheduler] = None
 
     def sync_schedule(self) -> str:
-        """Sync HKJC HDC matches, align with API-Football, and register T-50m / T-15m jobs."""
+        """Sync HKJC HDC matches, capture EARLY full-market snapshots, and schedule T-50m / T-15m jobs."""
         now = datetime.now(self.settings.tz)
         today_str = now.strftime("%Y-%m-%d")
         tomorrow_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -66,25 +77,59 @@ class AssistantOrchestrator:
                 tracked = self._build_fallback_matches(fixtures)
                 logger.warning("已啟用備援模式，改由 API-Football 主流聯賽建立 %d 場追蹤名單", len(tracked))
 
-        # 3. Save upcoming matches and schedule dynamic jobs
+        # Prioritize Big 5 first so they always get EARLY snapshots before quota tightens
+        tracked.sort(key=lambda m: (0 if m.is_big5 else 1, m.kickoff))
+
+        # 3. Save upcoming matches, capture EARLY snapshots, and schedule dynamic jobs
         scheduled_count = 0
+        early_captured = 0
         for m in tracked:
             if m.kickoff <= now + timedelta(minutes=2):
                 continue
             self.db.upsert_tracked_match(m)
+
+            # Capture EARLY full-market snapshot (William Hill 1X2 + AH + O/U) once per match
+            if (
+                m.kickoff > now + timedelta(minutes=self.settings.snapshot_before_minutes + 15)
+                and self.db.get_odds_snapshot(m.fixture_id, "EARLY") is None
+            ):
+                if self._capture_early_snapshot(m):
+                    early_captured += 1
+
             if self.scheduler is not None:
                 self._schedule_match_jobs(m, now)
             scheduled_count += 1
 
+        used_quota = self.db.get_daily_api_calls(now)
         status_line = (
-            f"✅ 同步完成：已追蹤 {scheduled_count} 場符合條件的賽事"
-            f"（五大聯賽全時段 + 日間 {self.settings.daytime_start_hour:02d}:00-"
-            f"{self.settings.daytime_end_hour:02d}:59）。"
+            f"✅ 同步完成：已追蹤 {scheduled_count} 場賽事"
+            f"（本次補拍 {early_captured} 場早盤威廉/亞盤快照｜今日 API 額度已用 {used_quota}/100）。"
         )
         if not hkjc_ok:
             status_line += "\n⚠️ 注意：本次馬會連線異常，已觸發提醒。"
         logger.info(status_line)
         return status_line
+
+    def _capture_early_snapshot(self, match: TrackedMatch) -> bool:
+        prio = "HIGH" if match.is_big5 else "NORMAL"
+        try:
+            snap = self.football_api.fetch_full_market_odds(match.fixture_id, stage="EARLY", priority=prio)
+            if snap.quotes or snap.euro_quotes:
+                self.db.save_odds_snapshot(snap)
+                logger.info(
+                    "[早盤快照] %s vs %s：亞盤 %d 條 / 歐賠 %d 間 / 大小球 %d 間",
+                    match.home_team_ch,
+                    match.away_team_ch,
+                    len(snap.quotes),
+                    len(snap.euro_quotes),
+                    len(snap.ou_quotes),
+                )
+                return True
+        except APIQuotaExceeded as exc:
+            logger.info("[早盤節流] %s (%s vs %s)", exc, match.home_team_ch, match.away_team_ch)
+        except Exception as exc:
+            logger.warning("早盤快照失敗 (fixture=%s)：%s", match.fixture_id, exc)
+        return False
 
     def _build_fallback_matches(self, fixtures: list[dict]) -> list[TrackedMatch]:
         results: list[TrackedMatch] = []
@@ -136,8 +181,7 @@ class AssistantOrchestrator:
         self.notifier.send_message(
             f"⚠️ <b>馬會讓球盤清單抓取失敗</b>\n"
             f"原因：<code>{err_msg[:300]}</code>\n"
-            f"建議檢查 Zeabur 區域節點（推薦香港/新加坡/東京），或在環境變數開啟 "
-            f"<code>ALLOW_FALLBACK_WITHOUT_HKJC=true</code> 作為備援。"
+            f"建議檢查 Zeabur 區域節點，或在環境變數開啟 <code>ALLOW_FALLBACK_WITHOUT_HKJC=true</code> 作為備援。"
         )
 
     def _schedule_match_jobs(self, match: TrackedMatch, now: datetime) -> None:
@@ -145,7 +189,6 @@ class AssistantOrchestrator:
         snap_time = match.kickoff - timedelta(minutes=self.settings.snapshot_before_minutes)
         decide_time = match.kickoff - timedelta(minutes=self.settings.notify_before_minutes)
 
-        # Schedule T-50m snapshot (or run soon if we're between T-50m and T-20m)
         if snap_time > now:
             self.scheduler.add_job(
                 self.run_t50_snapshot,
@@ -155,7 +198,7 @@ class AssistantOrchestrator:
                 replace_existing=True,
                 misfire_grace_time=300,
             )
-        elif decide_time > now + timedelta(minutes=3):
+        elif decide_time > now + timedelta(minutes=3) and self.db.get_odds_snapshot(match.fixture_id, "T50") is None:
             self.scheduler.add_job(
                 self.run_t50_snapshot,
                 trigger=DateTrigger(run_date=now + timedelta(seconds=15)),
@@ -165,7 +208,6 @@ class AssistantOrchestrator:
                 misfire_grace_time=120,
             )
 
-        # Schedule T-15m final analysis & notification
         if decide_time > now:
             self.scheduler.add_job(
                 self.run_t15_decision,
@@ -177,44 +219,59 @@ class AssistantOrchestrator:
             )
 
     def run_t50_snapshot(self, fixture_id: int) -> None:
-        """Capture early major bookmaker Asian Handicap snapshot at T-50m."""
+        """Capture T-50m full-market snapshot (AH + William Hill 1X2 + O/U)."""
         match = self.db.get_tracked_match(fixture_id)
         if not match:
             return
+        prio = "HIGH" if match.is_big5 else "NORMAL"
         try:
-            snapshot = self.football_api.fetch_asian_handicap_odds(fixture_id, stage="T50")
+            snapshot = self.football_api.fetch_full_market_odds(fixture_id, stage="T50", priority=prio)
             self.db.save_odds_snapshot(snapshot)
             logger.info(
-                "[T-%dm 快照] %s vs %s：取得 %d 條大莊亞盤報價",
+                "[T-%dm 快照] %s vs %s：亞盤 %d 條 / 歐賠 %d 間 / 大小球 %d 間",
                 self.settings.snapshot_before_minutes,
                 match.home_team_ch,
                 match.away_team_ch,
                 len(snapshot.quotes),
+                len(snapshot.euro_quotes),
+                len(snapshot.ou_quotes),
             )
+        except APIQuotaExceeded as exc:
+            logger.info("[T-50m 節流] %s", exc)
         except Exception as exc:
             logger.warning("T-50m 快照失敗 (fixture=%s)：%s", fixture_id, exc)
 
     def run_t15_decision(self, fixture_id: int) -> None:
-        """Run T-15m final odds check -> Quant filter -> Fundamentals -> Gemini veto -> Telegram push."""
-        if self.db.has_recommendation(fixture_id):
+        """Run T-15m full-market check -> Deep Fundamentals -> Deep AI -> Pick Card or Skipped Brief."""
+        if self.db.has_been_analyzed(fixture_id):
             return
         match = self.db.get_tracked_match(fixture_id)
         if not match:
             return
 
-        logger.info("[T-%dm 複檢] 開始分析 %s vs %s", self.settings.notify_before_minutes, match.home_team_ch, match.away_team_ch)
+        logger.info(
+            "[T-%dm 深度解盤] 開始分析 %s vs %s",
+            self.settings.notify_before_minutes,
+            match.home_team_ch,
+            match.away_team_ch,
+        )
 
         try:
-            current_snap = self.football_api.fetch_asian_handicap_odds(fixture_id, stage="T15")
+            current_snap = self.football_api.fetch_full_market_odds(fixture_id, stage="T15", priority="CRITICAL")
             self.db.save_odds_snapshot(current_snap)
         except Exception as exc:
-            logger.error("T-15m 賠率抓取失敗 (fixture=%s)：%s", fixture_id, exc)
+            logger.error("T-15m 全市場賠率抓取失敗 (fixture=%s)：%s", fixture_id, exc)
             return
 
-        earlier_snap = self.db.get_odds_snapshot(fixture_id, stage="T50")
-        quant = evaluate_quant_signal(current_snap, earlier_snap, self.settings)
+        early_snap = self.db.get_odds_snapshot(fixture_id, stage="EARLY")
+        t50_snap = self.db.get_odds_snapshot(fixture_id, stage="T50")
+        quant = evaluate_quant_signal(current_snap, t50_snap, self.settings, early=early_snap)
 
-        if not quant.passed or quant.recommended_side is None:
+        if not quant.has_valid_odds:
+            logger.info("[略過 - 無外圍亞盤] %s vs %s：%s", match.home_team_ch, match.away_team_ch, quant.reject_reason)
+            return
+
+        if not self.settings.analyze_every_match and not quant.passed:
             logger.info(
                 "[略過 - 量化未過] %s vs %s（評分 %d）：%s",
                 match.home_team_ch,
@@ -224,34 +281,44 @@ class AssistantOrchestrator:
             )
             return
 
-        # Only fetch lineups/injuries/standings & invoke Gemini AFTER Quant filter passes!
         fundamentals = self.football_api.fetch_fundamentals(
             fixture_id=match.fixture_id,
             league_id=match.league_id,
             season=match.season,
             home_team=match.home_team,
             away_team=match.away_team,
+            is_big5=match.is_big5,
         )
 
         try:
             ai_res = self.analyzer.analyze(match, quant, fundamentals)
         except Exception as exc:
-            logger.error("Gemini AI 分析失敗 (fixture=%s)：%s", fixture_id, exc)
+            logger.error("AI 深度解盤失敗 (fixture=%s)：%s", fixture_id, exc)
             return
 
+        now = datetime.now(self.settings.tz)
+        minutes_left = int((match.kickoff - now).total_seconds() // 60)
+
         if not ai_res.approved:
+            self.db.mark_analyzed(fixture_id, "SKIPPED", ai_res.confidence_score, ai_res.veto_reason or ai_res.summary)
             logger.info(
-                "[略過 - AI 否決] %s vs %s（信心 %d）：%s",
+                "[⏭️ AI 建議略過] %s vs %s（信心 %d）：%s",
                 match.home_team_ch,
                 match.away_team_ch,
                 ai_res.confidence_score,
                 ai_res.veto_reason or ai_res.summary,
             )
+            if self.settings.send_skipped_brief:
+                self.notifier.send_skipped_brief(match, quant, ai_res, minutes_left)
             return
 
-        pick_team = match.home_team_ch if ai_res.recommended_side == "HOME" else match.away_team_ch
-        now = datetime.now(self.settings.tz)
-        minutes_left = int((match.kickoff - now).total_seconds() // 60)
+        # Compute exact line & average bookmaker odds for AI's chosen side
+        pick_side = ai_res.recommended_side
+        pick_line = quant.consensus_home_line if pick_side == "HOME" else round(-quant.consensus_home_line, 2)
+        if abs(pick_line) < 1e-9:
+            pick_line = 0.0
+        pick_odds = _side_avg_odds(current_snap, quant.consensus_home_line, pick_side, quant.avg_pick_odds)
+        pick_team = match.home_team_ch if pick_side == "HOME" else match.away_team_ch
 
         rec = RecommendationRecord(
             id=None,
@@ -263,10 +330,10 @@ class AssistantOrchestrator:
             home_team_ch=match.home_team_ch,
             away_team_ch=match.away_team_ch,
             kickoff=match.kickoff,
-            pick_side=ai_res.recommended_side,
+            pick_side=pick_side,
             pick_team=pick_team,
-            pick_line=quant.recommended_line,
-            avg_bookmaker_odds=quant.avg_pick_odds,
+            pick_line=pick_line,
+            avg_bookmaker_odds=pick_odds,
             quant_score=quant.score,
             ai_confidence=ai_res.confidence_score,
             summary=ai_res.summary,
@@ -275,14 +342,17 @@ class AssistantOrchestrator:
             created_at=now,
         )
         rec_id = self.db.save_recommendation(rec)
-        self.notifier.send_recommendation(rec_id, match, quant, ai_res, minutes_left)
+        self.db.mark_analyzed(fixture_id, "APPROVED", ai_res.confidence_score, ai_res.summary)
+        self.notifier.send_recommendation(
+            rec_id, match, quant, ai_res, minutes_left, pick_odds_override=pick_odds
+        )
         logger.info(
-            "[✅ 已推送] %s vs %s -> %s %s @ %.2f (量化 %d / AI %d)",
+            "[✅ 已推送推薦] %s vs %s -> %s %s @ %.2f (量化 %d / AI %d)",
             match.home_team_ch,
             match.away_team_ch,
             pick_team,
-            format_line(quant.recommended_line),
-            quant.avg_pick_odds,
+            format_line(pick_line),
+            pick_odds,
             quant.score,
             ai_res.confidence_score,
         )
@@ -320,7 +390,6 @@ class AssistantOrchestrator:
             if status_short not in {"FT", "AET", "PEN"}:
                 continue
 
-            # Asian Handicap settles on 90-minute regular time score (fulltime) when available
             score_info = fx.get("score") or {}
             ft_score = score_info.get("fulltime") or {}
             goals_info = fx.get("goals") or {}
@@ -356,7 +425,6 @@ class AssistantOrchestrator:
         """Start 24/7 scheduler + Telegram command listener (Zeabur main entrypoint)."""
         self.scheduler = BlockingScheduler(timezone=self.settings.tz)
 
-        # Daily 06:30 HKT + every 4 hours schedule sync
         self.scheduler.add_job(
             self.sync_schedule,
             trigger=CronTrigger(hour=6, minute=30, timezone=self.settings.tz),
@@ -369,14 +437,12 @@ class AssistantOrchestrator:
             id="periodic_sync",
             replace_existing=True,
         )
-        # Settle finished matches every 30 minutes
         self.scheduler.add_job(
             self.run_settlement_batch,
             trigger=IntervalTrigger(minutes=30),
             id="periodic_settlement",
             replace_existing=True,
         )
-        # Weekly report every Monday at 09:00 HKT
         self.scheduler.add_job(
             self.send_weekly_report,
             trigger=CronTrigger(day_of_week="mon", hour=9, minute=0, timezone=self.settings.tz),
@@ -384,7 +450,6 @@ class AssistantOrchestrator:
             replace_existing=True,
         )
 
-        # Start Telegram interactive command listener
         listener = TelegramCommandListener(
             settings=self.settings,
             db=self.db,
@@ -393,13 +458,13 @@ class AssistantOrchestrator:
         )
         listener.start()
 
-        # Run initial schedule sync immediately on startup
         startup_summary = self.sync_schedule()
         self.notifier.send_message(
-            f"🚀 <b>亞盤高命中投注助手已啟動</b>\n"
+            f"🚀 <b>亞盤深度解盤 AI 助手 (v2) 已啟動</b>\n"
             f"• 範圍：五大聯賽全時段 + 日間讓球盤（{self.settings.daytime_start_hour:02d}:00-"
             f"{self.settings.daytime_end_hour:02d}:59）\n"
-            f"• 推送時間：開賽前 {self.settings.notify_before_minutes} 分鐘\n"
+            f"• 模式：三段全市場快照（早盤→T-50m→T-15m）＋威廉變賠與深度基本面解盤\n"
+            f"• 推送：開賽前 {self.settings.notify_before_minutes} 分鐘（含略過場次簡報）\n"
             f"• {startup_summary}"
         )
 

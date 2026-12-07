@@ -1,4 +1,4 @@
-"""Core data models for the HKJC Asian Handicap AI Assistant."""
+"""Core data models for the HKJC Asian Handicap AI Assistant (v2 Deep Analysis)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Literal, Optional
 
 Side = Literal["HOME", "AWAY"]
 SettlementStatus = Literal["PENDING", "WIN", "HALF_WIN", "PUSH", "HALF_LOSS", "LOSS", "VOID"]
+SnapshotStage = Literal["EARLY", "T50", "T15"]
 
 
 @dataclass
@@ -56,11 +57,31 @@ class BookmakerAHQuote:
 
 
 @dataclass
+class Bookmaker1X2Quote:
+    bookmaker_id: int
+    bookmaker_name: str
+    home_odds: float
+    draw_odds: float
+    away_odds: float
+
+
+@dataclass
+class BookmakerOUQuote:
+    bookmaker_id: int
+    bookmaker_name: str
+    line: float  # e.g., 2.5 or 2.75
+    over_odds: float
+    under_odds: float
+
+
+@dataclass
 class OddsSnapshot:
     fixture_id: int
-    stage: Literal["T50", "T15"]
+    stage: SnapshotStage
     captured_at: datetime
     quotes: list[BookmakerAHQuote] = field(default_factory=list)
+    euro_quotes: list[Bookmaker1X2Quote] = field(default_factory=list)
+    ou_quotes: list[BookmakerOUQuote] = field(default_factory=list)
 
 
 @dataclass
@@ -85,6 +106,15 @@ class MatchFundamentals:
     away_form: str = ""
     home_goals_diff: Optional[int] = None
     away_goals_diff: Optional[int] = None
+    # v2 deep fundamentals from /predictions
+    home_home_record: str = ""
+    away_away_record: str = ""
+    home_last5_summary: str = ""
+    away_last5_summary: str = ""
+    comparison_summary: str = ""
+    prediction_advice: str = ""
+    prediction_percents: str = ""
+    h2h_records: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -102,6 +132,13 @@ class QuantSignal:
     quotes_summary: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     reject_reason: str = ""
+    # v2 rich market trajectory & Euro-Asian comparison fields
+    ah_trajectory: str = ""
+    william_hill_trajectory: str = ""
+    euro_consensus_trajectory: str = ""
+    euro_asian_comparison: str = ""
+    ou_summary: str = ""
+    has_valid_odds: bool = True
 
 
 @dataclass
@@ -112,6 +149,8 @@ class AIAnalysisResult:
     recommended_side: Side
     recommended_line: str
     summary: str
+    fundamentals_note: str = ""
+    odds_intent_note: str = ""
     key_reasons: list[str] = field(default_factory=list)
     risk_warnings: list[str] = field(default_factory=list)
     veto_reason: str = ""

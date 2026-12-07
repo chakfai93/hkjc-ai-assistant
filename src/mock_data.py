@@ -1,4 +1,4 @@
-"""Zero-API-key end-to-end mock simulation to preview the full workflow and Telegram cards."""
+"""Zero-API-key end-to-end mock simulation (v2: 3-stage AH + William Hill + Skipped Brief)."""
 
 from __future__ import annotations
 
@@ -10,15 +10,18 @@ from .config import Settings
 from .db import Database
 from .models import (
     AIAnalysisResult,
+    Bookmaker1X2Quote,
     BookmakerAHQuote,
+    BookmakerOUQuote,
     LineupInfo,
     MatchFundamentals,
     OddsSnapshot,
+    RecommendationRecord,
     TrackedMatch,
 )
 from .quant_filter import evaluate_quant_signal
 from .settlement import settle_asian_handicap, status_label_zh
-from .telegram_bot import format_recommendation_card, format_stats_report
+from .telegram_bot import format_recommendation_card, format_skipped_brief, format_stats_report
 
 
 def _strip_html(text: str) -> str:
@@ -26,13 +29,13 @@ def _strip_html(text: str) -> str:
 
 
 def run_mock_demo(settings: Settings) -> None:
-    """Run a realistic 3-match simulation (Big 5 pass, Big 5 AI veto, Daytime A-League pass)."""
+    """Run a realistic v2 simulation showcasing Approved Pick Card + Skipped Brief."""
     now = datetime.now(settings.tz)
     db = Database(":memory:", settings.tz)
 
     scenarios = [
         {
-            "label": "情境 1：英超（五大聯賽）— 外圍低水強勢 + 全主力首發 → 預期通過推送",
+            "label": "情境 1：英超（五大聯賽）— 威廉降勝抬平 + 亞盤三段降水 + 全主力 → 通過推送",
             "match": TrackedMatch(
                 fixture_id=900001,
                 league_id=39,
@@ -46,50 +49,71 @@ def run_mock_demo(settings: Settings) -> None:
                 is_big5=True,
                 hkjc_front_end_id="FB1023",
             ),
-            "t50": [
-                BookmakerAHQuote(4, "Pinnacle", 1.5, -0.75, 1.82, 2.08),
-                BookmakerAHQuote(8, "Bet365", 1.3, -0.75, 1.80, 2.05),
-                BookmakerAHQuote(21, "Sbobet", 1.3, -0.75, 1.83, 2.03),
-                BookmakerAHQuote(2, "Marathonbet", 1.1, -0.75, 1.81, 2.07),
-            ],
-            "t15": [
-                BookmakerAHQuote(4, "Pinnacle", 1.5, -0.75, 1.72, 2.21),
-                BookmakerAHQuote(8, "Bet365", 1.3, -0.75, 1.73, 2.15),
-                BookmakerAHQuote(21, "Sbobet", 1.3, -0.75, 1.74, 2.14),
-                BookmakerAHQuote(2, "Marathonbet", 1.1, -0.75, 1.75, 2.16),
-            ],
-            "fundamentals": MatchFundamentals(
-                fixture_id=900001,
-                home_lineup=LineupInfo("Arsenal", "4-3-3", ["Raya", "Saliba", "Gabriel", "Rice", "Odegaard", "Saka"]),
-                away_lineup=LineupInfo("Newcastle", "4-3-3", ["Pope", "Trippier", "Burn", "Guimaraes", "Isak"]),
-                home_injuries=[],
-                away_injuries=["Botman (Knee)", "Schar (Suspended)"],
-                home_rank=1,
-                away_rank=8,
-                home_points=42,
-                away_points=26,
-                home_form="WWWWW",
-                away_form="WLDDL",
+            "early": OddsSnapshot(
+                900001,
+                "EARLY",
+                now - timedelta(hours=8),
+                quotes=[
+                    BookmakerAHQuote(4, "Pinnacle", 1.5, -0.75, 1.88, 2.02),
+                    BookmakerAHQuote(8, "Bet365", 1.3, -0.75, 1.86, 2.00),
+                ],
+                euro_quotes=[
+                    Bookmaker1X2Quote(7, "William Hill", 1.75, 3.60, 4.60),
+                    Bookmaker1X2Quote(4, "Pinnacle", 1.76, 3.70, 4.70),
+                ],
+                ou_quotes=[BookmakerOUQuote(8, "Bet365", 2.75, 1.90, 1.94)],
+            ),
+            "t50": OddsSnapshot(
+                900001,
+                "T50",
+                now - timedelta(minutes=35),
+                quotes=[
+                    BookmakerAHQuote(4, "Pinnacle", 1.5, -0.75, 1.80, 2.10),
+                    BookmakerAHQuote(8, "Bet365", 1.3, -0.75, 1.79, 2.07),
+                    BookmakerAHQuote(21, "Sbobet", 1.3, -0.75, 1.81, 2.05),
+                ],
+                euro_quotes=[
+                    Bookmaker1X2Quote(7, "William Hill", 1.67, 3.75, 5.00),
+                    Bookmaker1X2Quote(4, "Pinnacle", 1.69, 3.80, 5.10),
+                ],
+                ou_quotes=[BookmakerOUQuote(8, "Bet365", 2.75, 1.86, 1.98)],
+            ),
+            "t15": OddsSnapshot(
+                900001,
+                "T15",
+                now,
+                quotes=[
+                    BookmakerAHQuote(4, "Pinnacle", 1.5, -0.75, 1.72, 2.21),
+                    BookmakerAHQuote(8, "Bet365", 1.3, -0.75, 1.73, 2.15),
+                    BookmakerAHQuote(21, "Sbobet", 1.3, -0.75, 1.74, 2.14),
+                ],
+                euro_quotes=[
+                    Bookmaker1X2Quote(7, "William Hill", 1.62, 3.85, 5.25),
+                    Bookmaker1X2Quote(4, "Pinnacle", 1.64, 3.92, 5.35),
+                ],
+                ou_quotes=[BookmakerOUQuote(8, "Bet365", 2.75, 1.85, 1.99)],
             ),
             "ai": AIAnalysisResult(
                 approved=True,
-                confidence_score=88,
+                confidence_score=89,
                 confidence_tier="HIGH",
                 recommended_side="HOME",
                 recommended_line="-0.75",
-                summary="外圍大莊一致急跌水至低水，阿仙奴全主力出擊且客隊防線殘缺。",
+                summary="威廉希爾持續降主勝抬平負，亞盤三段降水形成歐亞共振。",
+                fundamentals_note="阿仙奴主場 7 戰 6 勝場均入 2.4 球且全主力出擊；紐卡素兩名主力中堅缺陣，近 3 次交鋒全負。",
+                odds_intent_note="威廉主勝由 1.75 連降至 1.62 同時抬高和賠至 3.85，排除平局顧慮，屬真實資金看好而非誘盤。",
                 key_reasons=[
-                    "Pinnacle 與 Bet365 等四間大莊臨場一致降水約 0.08–0.10，資金高度共識",
-                    "主隊近 5 場全勝且正選完整，中前場核心悉數首發",
-                    "客隊兩名主力中堅缺陣，近 3 場作客防守失球偏多",
+                    "歐亞共振：威廉降主勝 -0.13 配合亞盤三段急降至 1.73 低水",
+                    "主場攻防統治力極強，且正選陣容齊整無輪換",
+                    "客隊防線殘缺，歷史交鋒明顯處於下風",
                 ],
-                risk_warnings=["客隊反擊速度仍具威脅，需防範定位球意外失守"],
-                raw_model="mock-gemini-2.5-flash",
+                risk_warnings=["防範客隊早段反擊偷襲"],
+                raw_model="mock-v2",
             ),
             "ft_score": (2, 0),
         },
         {
-            "label": "情境 2：西甲（五大聯賽）— 賠率通過初篩，但 AI 發現大幅輪換 → 一票否決排雷",
+            "label": "情境 2：西甲（五大聯賽）— 歐賠暗降和局 + 主隊輪換 → 推送「略過場次簡報」",
             "match": TrackedMatch(
                 fixture_id=900002,
                 league_id=140,
@@ -103,149 +127,104 @@ def run_mock_demo(settings: Settings) -> None:
                 is_big5=True,
                 hkjc_front_end_id="FB1048",
             ),
-            "t50": [
-                BookmakerAHQuote(4, "Pinnacle", 1.5, -1.0, 1.80, 2.09),
-                BookmakerAHQuote(8, "Bet365", 1.3, -1.0, 1.78, 2.07),
-                BookmakerAHQuote(21, "Sbobet", 1.3, -1.0, 1.81, 2.05),
-            ],
-            "t15": [
-                BookmakerAHQuote(4, "Pinnacle", 1.5, -1.0, 1.77, 2.12),
-                BookmakerAHQuote(8, "Bet365", 1.3, -1.0, 1.76, 2.10),
-                BookmakerAHQuote(21, "Sbobet", 1.3, -1.0, 1.78, 2.08),
-            ],
-            "fundamentals": MatchFundamentals(
-                fixture_id=900002,
-                home_injuries=["Lewandowski (Rested)", "Pedri (Rested)", "Yamal (Bench)"],
-                away_injuries=[],
-                home_rank=2,
-                away_rank=5,
-                home_form="WWWDW",
-                away_form="WWDWW",
+            "early": OddsSnapshot(
+                900002,
+                "EARLY",
+                now - timedelta(hours=8),
+                quotes=[
+                    BookmakerAHQuote(4, "Pinnacle", 1.5, -1.0, 1.84, 2.05),
+                    BookmakerAHQuote(8, "Bet365", 1.3, -1.0, 1.82, 2.04),
+                ],
+                euro_quotes=[Bookmaker1X2Quote(7, "William Hill", 1.50, 4.33, 5.80)],
+            ),
+            "t50": OddsSnapshot(
+                900002,
+                "T50",
+                now - timedelta(minutes=35),
+                quotes=[
+                    BookmakerAHQuote(4, "Pinnacle", 1.5, -1.0, 1.88, 2.01),
+                    BookmakerAHQuote(8, "Bet365", 1.3, -1.0, 1.87, 1.99),
+                ],
+                euro_quotes=[Bookmaker1X2Quote(7, "William Hill", 1.57, 4.00, 5.25)],
+            ),
+            "t15": OddsSnapshot(
+                900002,
+                "T15",
+                now,
+                quotes=[
+                    BookmakerAHQuote(4, "Pinnacle", 1.5, -0.75, 1.78, 2.10),
+                    BookmakerAHQuote(8, "Bet365", 1.3, -0.75, 1.77, 2.08),
+                ],
+                euro_quotes=[Bookmaker1X2Quote(7, "William Hill", 1.62, 3.80, 4.80)],
             ),
             "ai": AIAnalysisResult(
                 approved=False,
-                confidence_score=48,
+                confidence_score=54,
                 confidence_tier="REJECT",
                 recommended_side="HOME",
-                recommended_line="-1",
-                summary="主隊為歐聯大戰大幅輪換前場三叉戟，讓一球風險過高。",
+                recommended_line="-0.75",
+                summary="主隊歐聯前大幅輪換且威廉連升主勝壓低和賠，爆冷風險偏高。",
+                fundamentals_note="巴塞輪休三名攻擊核心，維拉利爾近 5 場不敗且客場入球效率極高。",
+                odds_intent_note="威廉主勝由 1.50 抬升至 1.62、和賠急壓至 3.80，亞盤由讓一球退至半一，明顯在防平局與主隊失分。",
                 key_reasons=[],
-                risk_warnings=["主隊進攻火力大減", "客隊近 5 場不敗且全主力出擊"],
-                veto_reason="首發名單顯示主隊輪休三名進攻核心，且對手近況極佳，違反高命中率排雷原則。",
-                raw_model="mock-gemini-2.5-flash",
+                risk_warnings=["主隊輪換攻力大減", "歐亞同步退盤防冷"],
+                veto_reason="首發大幅輪換＋威廉抬勝壓平＋亞盤退盤，三項紅旗同時出現，堅決略過。",
+                raw_model="mock-v2",
             ),
             "ft_score": (1, 1),
-        },
-        {
-            "label": "情境 3：澳職（日間賽事 16:00 HKT）— 客隊低水升盤 → 預期通過推送",
-            "match": TrackedMatch(
-                fixture_id=900003,
-                league_id=188,
-                league_name="澳職 (A-League)",
-                season=2026,
-                home_team="Perth Glory",
-                away_team="Melbourne Victory",
-                home_team_ch="珀斯光輝",
-                away_team_ch="墨爾本勝利",
-                kickoff=now.replace(hour=16, minute=0, second=0, microsecond=0),
-                is_big5=False,
-                hkjc_front_end_id="FB0812",
-            ),
-            "t50": [
-                BookmakerAHQuote(4, "Pinnacle", 1.5, 0.5, 2.12, 1.76),
-                BookmakerAHQuote(8, "Bet365", 1.3, 0.5, 2.10, 1.75),
-                BookmakerAHQuote(21, "Sbobet", 1.3, 0.5, 2.11, 1.77),
-            ],
-            "t15": [
-                BookmakerAHQuote(4, "Pinnacle", 1.5, 0.75, 2.14, 1.74),
-                BookmakerAHQuote(8, "Bet365", 1.3, 0.75, 2.12, 1.73),
-                BookmakerAHQuote(21, "Sbobet", 1.3, 0.75, 2.13, 1.75),
-            ],
-            "fundamentals": MatchFundamentals(
-                fixture_id=900003,
-                home_rank=12,
-                away_rank=2,
-                home_form="LLLLD",
-                away_form="WWWDW",
-            ),
-            "ai": AIAnalysisResult(
-                approved=True,
-                confidence_score=84,
-                confidence_tier="HIGH",
-                recommended_side="AWAY",
-                recommended_line="-0.75",
-                summary="大莊由客讓半球升至客讓半一仍維持低水，實力差距懸殊。",
-                key_reasons=[
-                    "三間大莊臨場一致升盤支持客隊，且客隊仍保持 1.74 低水",
-                    "主隊聯賽墊底近 5 場僅 1 分，防守場均失球逾 2 球",
-                    "客隊爭冠戰意十足且首發陣容齊整",
-                ],
-                risk_warnings=["作客長途飛行需防範上半場入局較慢"],
-                raw_model="mock-gemini-2.5-flash",
-            ),
-            "ft_score": (0, 1),
         },
     ]
 
     print("=" * 68)
-    print("🧪 HKJC 亞盤高命中 AI 助手 — 零金鑰全流程模擬測試")
+    print("🧪 HKJC 亞盤深度解盤 AI 助手 (v2) — 零金鑰全流程模擬測試")
     print("=" * 68)
 
     for sc in scenarios:
         print(f"\n▶ {sc['label']}")
-        t50 = OddsSnapshot(sc["match"].fixture_id, "T50", now - timedelta(minutes=35), sc["t50"])
-        t15 = OddsSnapshot(sc["match"].fixture_id, "T15", now, sc["t15"])
-        quant = evaluate_quant_signal(t15, t50, settings)
-        print(f"  [量化層] 通過={quant.passed} | 評分={quant.score}/100 | 均賠={quant.avg_pick_odds:.2f}")
-
-        if not quant.passed:
-            print(f"  [淘汰原因] {quant.reject_reason}")
-            continue
-
+        quant = evaluate_quant_signal(sc["t15"], sc["t50"], settings, early=sc["early"])
         ai: AIAnalysisResult = sc["ai"]
-        if not ai.approved:
-            print(f"  [AI 否決] 信心={ai.confidence_score}/100 | 否決原因：{ai.veto_reason}")
-            continue
 
-        card = format_recommendation_card(sc["match"], quant, ai, minutes_to_kickoff=15)
-        print("\n--- Telegram 推送卡片預覽 ---")
-        print(_strip_html(card))
-        print("----------------------------")
+        if ai.approved:
+            card = format_recommendation_card(sc["match"], quant, ai, minutes_to_kickoff=15)
+            print("\n--- Telegram 推薦卡片預覽 ---")
+            print(_strip_html(card))
+            print("----------------------------")
 
-        # Simulate post-match settlement
-        from .models import RecommendationRecord
-
-        pick_team = sc["match"].home_team_ch if ai.recommended_side == "HOME" else sc["match"].away_team_ch
-        rec_id = db.save_recommendation(
-            RecommendationRecord(
-                id=None,
-                fixture_id=sc["match"].fixture_id,
-                hkjc_front_end_id=sc["match"].hkjc_front_end_id,
-                league_name=sc["match"].league_name,
-                home_team=sc["match"].home_team,
-                away_team=sc["match"].away_team,
-                home_team_ch=sc["match"].home_team_ch,
-                away_team_ch=sc["match"].away_team_ch,
-                kickoff=sc["match"].kickoff,
-                pick_side=ai.recommended_side,
-                pick_team=pick_team,
-                pick_line=quant.recommended_line,
-                avg_bookmaker_odds=quant.avg_pick_odds,
-                quant_score=quant.score,
-                ai_confidence=ai.confidence_score,
-                summary=ai.summary,
-                reasons_json=json.dumps(ai.key_reasons, ensure_ascii=False),
-                risks_json=json.dumps(ai.risk_warnings, ensure_ascii=False),
-                created_at=now,
-                user_action="BET",
+            rec_id = db.save_recommendation(
+                RecommendationRecord(
+                    id=None,
+                    fixture_id=sc["match"].fixture_id,
+                    hkjc_front_end_id=sc["match"].hkjc_front_end_id,
+                    league_name=sc["match"].league_name,
+                    home_team=sc["match"].home_team,
+                    away_team=sc["match"].away_team,
+                    home_team_ch=sc["match"].home_team_ch,
+                    away_team_ch=sc["match"].away_team_ch,
+                    kickoff=sc["match"].kickoff,
+                    pick_side=ai.recommended_side,
+                    pick_team=sc["match"].home_team_ch,
+                    pick_line=quant.recommended_line,
+                    avg_bookmaker_odds=quant.avg_pick_odds,
+                    quant_score=quant.score,
+                    ai_confidence=ai.confidence_score,
+                    summary=ai.summary,
+                    reasons_json=json.dumps(ai.key_reasons, ensure_ascii=False),
+                    risks_json=json.dumps(ai.risk_warnings, ensure_ascii=False),
+                    created_at=now,
+                    user_action="BET",
+                )
             )
-        )
-        hg, ag = sc["ft_score"]
-        outcome, profit = settle_asian_handicap(
-            ai.recommended_side, quant.recommended_line, quant.avg_pick_odds, hg, ag
-        )
-        db.settle_recommendation(rec_id, outcome, hg, ag, profit)
-        print(f"  [模擬賽果結算] 全場 {hg}-{ag} -> {status_label_zh(outcome)} ({profit:+.2f}u)")
+            hg, ag = sc["ft_score"]
+            outcome, profit = settle_asian_handicap(
+                ai.recommended_side, quant.recommended_line, quant.avg_pick_odds, hg, ag
+            )
+            db.settle_recommendation(rec_id, outcome, hg, ag, profit)
+            print(f"  [模擬賽果結算] 全場 {hg}-{ag} -> {status_label_zh(outcome)} ({profit:+.2f}u)")
+        else:
+            brief = format_skipped_brief(sc["match"], quant, ai, minutes_to_kickoff=15)
+            print("\n--- Telegram 略過場次簡報預覽 ---")
+            print(_strip_html(brief))
+            print("--------------------------------")
 
     print("\n" + "=" * 68)
     print(_strip_html(format_stats_report(db.get_stats(days=7), db.get_stats(days=None), "📊 模擬覆盤統計")))

@@ -1,4 +1,12 @@
-"""Universal AI strict veto & fundamental analyzer (OpenRouter / DeepSeek / OpenAI / Gemini)."""
+"""v2 Deep AI Football Analyst (OpenRouter / DeepSeek / OpenAI / Gemini).
+
+Performs comprehensive 5-dimension pre-match analysis:
+1. Fundamentals & home/away split form + H2H
+2. Official starting lineups & injuries
+3. Asian Handicap 3-stage line/water movement
+4. William Hill & European 1X2 odds adjustment intent (Euro-Asian comparison: 阻上/誘下/共振)
+5. High-hit-rate risk vetting (approves only high-conviction picks; generates clear brief for skipped matches)
+"""
 
 from __future__ import annotations
 
@@ -13,19 +21,24 @@ from .quant_filter import format_line
 logger = logging.getLogger(__name__)
 
 
-SYSTEM_INSTRUCTION = """你是一位極度重視「命中率」與「防爆冷排雷」的職業足球亞盤（讓球盤）分析審查官。
-你的任務不是硬推比賽，而是根據外圍大莊賠率走勢、臨場首發名單、傷停紀錄與聯賽積分近況，判斷這場候選賽事是否值得推送給用戶。
+SYSTEM_INSTRUCTION = """你是一位資深職業足球亞盤（讓球盤）與歐賠解盤分析師，專精於結合「基本面、主客近況、歷史交鋒（H2H）、首發傷停、亞盤三段升降盤，以及威廉希爾（William Hill）與主流歐賠的變賠意圖」來篩選高命中率場次。
 
-審查原則（嚴格遵守）：
-1. 用戶追求「高命中率」，接受低水，不考慮馬會水錢或滑價，只在乎「大莊共識 + 基本面 + 首發陣容」三方高度一致、爆冷機率低的場次。
-2. 你擁有「一票否決權」：只要發現以下任一重大紅旗，請果斷設 approved=false 否決：
-   - 推薦方臨場大幅輪換（主力前鋒/核心中場/主力門將休戰）
-   - 推薦方有嚴重關鍵傷停，或對手雖排名較低但近況極強且全主力出擊
-   - 強隊賽程極度密集（明顯留力）而盤口支撐不夠強
-   - 基本面與外圍大莊推薦方向存在嚴重矛盾
-3. 如果數據顯示三方一致且無明顯地雷，才設 approved=true，並給予客觀的信心分數（75-95）。
-4. 所有文字輸出必須使用簡潔、專業的繁體中文（香港足球慣用語，如「讓球盤」、「主隊」、「客隊」、「首發」、「傷停」）。
-5. 必須嚴格輸出純 JSON，不要附加任何額外解釋或 Markdown 圍欄。"""
+你的工作流程（必須逐項嚴謹推理）：
+1. 【基本面與近況】：對比雙方聯賽排名、主場／客場分拆表現、近 5 場攻防效率與入失球、歷史交鋒往績（H2H）及戰意。
+2. 【首發與傷停】：核對官方首發陣容與傷停名單，判斷強隊有否大幅輪換、核心攻防球員是否缺陣。
+3. 【亞盤升降盤解讀】：觀察早盤→中盤→臨場的讓球盤口與水錢變化，辨識真實資金流入（一致降水／升盤）還是退盤升水。
+4. 【威廉希爾與歐亞轉換意圖】：重點剖析威廉希爾（或主流歐賠）主勝／和局／客勝的調整方向與聯動關係，並對照「歐賠折算理論盤口 vs 實際亞盤深淺」：
+   - 歐賠降勝賠＋抬平負賠，且亞盤同步降水／升盤 → 真實看好（歐亞共振）；
+   - 歐賠不動或升勝賠，但亞盤強行升盤／低水 → 警惕造熱誘上；
+   - 歐賠壓低和局賠率，但強隊讓球偏深 → 需防平局失分或贏波輸盤。
+5. 【高命中率決策（寧缺毋濫）】：
+   - 用戶追求高命中率、接受低水，只在乎買中率高、爆冷機率低。
+   - 若基本面、盤口與威廉變賠意圖**高度一致且無重大紅旗** → `approved: true`，可自由選擇你認為勝算最高的一方（主隊或客隊皆可，不必盲從低水方！若下盤受讓更穩亦可推薦受讓方），並給出 76–95 信心分。
+   - 若盤口模糊、歐亞矛盾、威廉變賠有誘盤嫌疑、首發輪換或基本面不穩 → 果斷設 `approved: false`，並在 `veto_reason` 與 `odds_intent_note` 寫清楚為何略過，這段內容會作為「略過場次簡報」推給用戶參考。
+
+輸出規定：
+- 全部文字使用專業、簡潔的香港繁體中文足球術語（如「讓球盤」、「上盤／下盤」、「主客和」、「威廉希爾」、「升盤降水」、「阻上」、「誘盤」）。
+- 嚴格輸出純 JSON，不要附加任何額外解釋或 Markdown 圍欄。"""
 
 
 def _build_prompt(
@@ -33,12 +46,9 @@ def _build_prompt(
     quant: QuantSignal,
     fundamentals: MatchFundamentals,
 ) -> str:
-    pick_team_name = (
-        f"{match.home_team_ch} ({match.home_team})"
-        if quant.recommended_side == "HOME"
-        else f"{match.away_team_ch} ({match.away_team})"
-    )
-    pick_line_str = format_line(quant.recommended_line)
+    home_line_str = format_line(quant.consensus_home_line)
+    away_line_val = round(-quant.consensus_home_line, 2)
+    away_line_str = format_line(0.0 if abs(away_line_val) < 1e-9 else away_line_val)
 
     home_lineup_txt = (
         f"陣型 {fundamentals.home_lineup.formation} | 首發：{', '.join(fundamentals.home_lineup.starters)}"
@@ -56,51 +66,66 @@ def _build_prompt(
 
     home_standing = (
         f"排名第 {fundamentals.home_rank}，積分 {fundamentals.home_points}，"
-        f"得失球差 {fundamentals.home_goals_diff}，近況 {fundamentals.home_form or '未知'}"
+        f"得失球差 {fundamentals.home_goals_diff}，近期戰績 {fundamentals.home_form or '未知'}"
         if fundamentals.home_rank is not None
-        else "暫無積分榜資料"
+        else f"近期戰績 {fundamentals.home_form or '暫無積分榜資料'}"
     )
     away_standing = (
         f"排名第 {fundamentals.away_rank}，積分 {fundamentals.away_points}，"
-        f"得失球差 {fundamentals.away_goals_diff}，近況 {fundamentals.away_form or '未知'}"
+        f"得失球差 {fundamentals.away_goals_diff}，近期戰績 {fundamentals.away_form or '未知'}"
         if fundamentals.away_rank is not None
-        else "暫無積分榜資料"
+        else f"近期戰績 {fundamentals.away_form or '暫無積分榜資料'}"
     )
 
-    return f"""請審查以下亞盤候選賽事，並嚴格按指定 JSON 結構回覆：
+    h2h_text = "；".join(fundamentals.h2h_records) if fundamentals.h2h_records else "暫無近期對賽紀錄"
 
-【賽事資訊】
+    return f"""請對以下馬會讓球賽事進行全面深度解盤，並嚴格按指定 JSON 格式回覆：
+
+【一、賽事基本資料】
 - 聯賽：{match.league_name}（{'五大聯賽' if match.is_big5 else '日間讓球賽事'}）
 - 對賽：{match.home_team_ch} ({match.home_team}) vs {match.away_team_ch} ({match.away_team})
 - 開賽時間（香港時間）：{match.kickoff.strftime('%Y-%m-%d %H:%M')}
+- 當前主流亞盤：主隊 {home_line_str} ／ 客隊 {away_line_str}
 
-【外圍大莊量化訊號】
-- 候選方向：{quant.recommended_side} -> {pick_team_name} {pick_line_str}
-- 大莊平均賠率：{quant.avg_pick_odds:.2f}（共 {quant.bookmaker_count} 間大莊，價差 {quant.odds_spread:.2f}）
-- 臨場賠率變化（T-50m -> T-15m）：{'已升盤支持' if quant.line_upgraded else f'賠率下降 {quant.odds_drop:+.2f}'}
-- 各大莊報價：{' | '.join(quant.quotes_summary)}
-- 量化初篩評分：{quant.score} / 100
-- 量化亮點：{'；'.join(quant.reasons)}
+【二、亞盤升降、威廉希爾與歐亞賠率走勢】
+- 亞盤三段軌跡（早盤→中盤→臨場）：{quant.ah_trajectory}
+- 威廉希爾歐賠走勢：{quant.william_hill_trajectory}
+- 主流歐賠均價走勢：{quant.euro_consensus_trajectory}
+- 歐亞轉換對照：{quant.euro_asian_comparison}
+- 大小球市場背景：{quant.ou_summary}
+- 當前各大莊亞盤報價：{' | '.join(quant.quotes_summary)}
+- 量化初評參考：{quant.score}/100（低水傾向方：{quant.recommended_side or '無'}，均賠 {quant.avg_pick_odds:.2f}；{'；'.join(quant.reasons) or '無特別異動'}）
 
-【基本面與臨場陣容】
-- 主隊積分與近況：{home_standing}
-- 客隊積分與近況：{away_standing}
+【三、基本面、主客近況與對賽往績】
+- 主隊總排名與近況：{home_standing}
+- 主隊主場分拆：{fundamentals.home_home_record or '暫無'}
+- 主隊近 5 場表現：{fundamentals.home_last5_summary or '暫無'}
+- 客隊總排名與近況：{away_standing}
+- 客隊客場分拆：{fundamentals.away_away_record or '暫無'}
+- 客隊近 5 場表現：{fundamentals.away_last5_summary or '暫無'}
+- 雙方攻防與數據對比：{fundamentals.comparison_summary or '暫無'}
+- 統計模型勝率分佈：{fundamentals.prediction_percents or '暫無'}（參考建議：{fundamentals.prediction_advice or '無'}）
+- 歷史交鋒 (H2H)：{h2h_text}
+
+【四、臨場首發與傷停】
 - 主隊首發：{home_lineup_txt}
 - 客隊首發：{away_lineup_txt}
 - 主隊傷停：{home_inj}
 - 客隊傷停：{away_inj}
 
-請輸出以下 JSON 格式：
+請輸出純 JSON（所有欄位必填）：
 {{
   "approved": true 或 false,
   "confidence_score": 0 到 100 的整數,
   "confidence_tier": "HIGH" 或 "MEDIUM" 或 "REJECT",
-  "recommended_side": "{quant.recommended_side}",
-  "recommended_line": "{pick_line_str}",
-  "summary": "一句話總結核心判斷（35字內）",
-  "key_reasons": ["重點理由1", "重點理由2", "重點理由3"],
-  "risk_warnings": ["主要風險點1（如無重大風險可寫防範早段意外等）"],
-  "veto_reason": "若 approved=false 請說明具體否決原因，否則留空字串"
+  "recommended_side": "HOME" 或 "AWAY",
+  "recommended_line": "對應所選方向的讓球盤口，例如 {home_line_str}（若選主隊）或 {away_line_str}（若選客隊）",
+  "summary": "一句話總結核心結論（40字內）",
+  "fundamentals_note": "精準簡評雙方主客近況、攻防差距、H2H 與首發傷停（60字內）",
+  "odds_intent_note": "精準剖析亞盤升降盤與威廉希爾／歐賠變賠意圖（阻上、誘盤、防平或歐亞共振，70字內）",
+  "key_reasons": ["重點理據1", "重點理據2", "重點理據3"],
+  "risk_warnings": ["主要風險點1", "主要風險點2"],
+  "veto_reason": "若 approved=false，具體說明為何建議略過（50字內）；若 approved=true 留空字串"
 }}"""
 
 
@@ -108,7 +133,6 @@ def _extract_json(text: str) -> dict:
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
-    # Fallback: locate the first JSON object if extra prose surrounds it
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start != -1 and end != -1 and end > start:
@@ -119,16 +143,13 @@ def _extract_json(text: str) -> dict:
 class AIAnalyzer:
     """Supports any OpenAI-compatible API (OpenRouter, DeepSeek, Groq, Qwen) plus Gemini."""
 
-    def __init__(self, settings: Settings, timeout_seconds: float = 45.0) -> None:
+    def __init__(self, settings: Settings, timeout_seconds: float = 55.0) -> None:
         self.settings = settings
         self.timeout = timeout_seconds
         self._gemini_client = None
 
     def _use_gemini(self) -> bool:
-        if self.settings.ai_provider == "gemini":
-            return True
-        # Auto-detect legacy Gemini-only config if AI_API_KEY was not explicitly provided
-        return bool(self.settings.gemini_api_key and self.settings.ai_api_key == self.settings.gemini_api_key and self.settings.ai_provider == "gemini")
+        return self.settings.ai_provider == "gemini"
 
     def _call_openai_compatible(self, prompt: str) -> tuple[str, str]:
         if not self.settings.ai_api_key:
@@ -155,7 +176,6 @@ class AIAnalyzer:
 
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.post(url, headers=headers, json=payload)
-            # Some free OpenRouter models reject response_format; retry once without it
             if resp.status_code == 400 and "response_format" in resp.text:
                 payload.pop("response_format", None)
                 resp = client.post(url, headers=headers, json=payload)
@@ -195,7 +215,6 @@ class AIAnalyzer:
         quant: QuantSignal,
         fundamentals: MatchFundamentals,
     ) -> AIAnalysisResult:
-        assert quant.recommended_side is not None, "QuantSignal must have a recommended_side"
         prompt = _build_prompt(match, quant, fundamentals)
 
         if self._use_gemini():
@@ -216,16 +235,25 @@ class AIAnalyzer:
             approved = False
             tier = "REJECT"
 
-        side = quant.recommended_side
-        line_str = str(parsed.get("recommended_line") or format_line(quant.recommended_line))
+        raw_side = str(parsed.get("recommended_side") or quant.recommended_side or "HOME").upper()
+        side = "AWAY" if raw_side == "AWAY" else "HOME"
+
+        expected_line = (
+            quant.consensus_home_line if side == "HOME" else round(-quant.consensus_home_line, 2)
+        )
+        if abs(expected_line) < 1e-9:
+            expected_line = 0.0
+        line_str = format_line(expected_line)
 
         return AIAnalysisResult(
             approved=approved,
             confidence_score=confidence,
             confidence_tier=tier,  # type: ignore[arg-type]
-            recommended_side=side,
+            recommended_side=side,  # type: ignore[arg-type]
             recommended_line=line_str,
-            summary=str(parsed.get("summary") or "外圍大莊與基本面一致支持。"),
+            summary=str(parsed.get("summary") or "完成深度解盤分析。"),
+            fundamentals_note=str(parsed.get("fundamentals_note") or ""),
+            odds_intent_note=str(parsed.get("odds_intent_note") or ""),
             key_reasons=[str(x) for x in (parsed.get("key_reasons") or [])][:4],
             risk_warnings=[str(x) for x in (parsed.get("risk_warnings") or [])][:3],
             veto_reason=str(parsed.get("veto_reason") or ""),

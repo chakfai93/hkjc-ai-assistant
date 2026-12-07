@@ -1,4 +1,4 @@
-"""Telegram notification sender and lightweight interactive command/button listener."""
+"""Telegram notification sender (v2: Deep Pick Card + Skipped Match Brief) & interactive command listener."""
 
 from __future__ import annotations
 
@@ -23,45 +23,79 @@ def format_recommendation_card(
     quant: QuantSignal,
     ai: AIAnalysisResult,
     minutes_to_kickoff: int,
+    pick_odds_override: Optional[float] = None,
 ) -> str:
-    """Format a clean HTML recommendation card for Telegram."""
+    """Format a v2 deep-analysis HTML recommendation card for Telegram."""
     tier_badge = "🔥 高信心精選" if ai.confidence_tier == "HIGH" else "✅ 穩健精選"
     pick_team_ch = match.home_team_ch if ai.recommended_side == "HOME" else match.away_team_ch
     pick_team_en = match.home_team if ai.recommended_side == "HOME" else match.away_team
     side_label = "主隊" if ai.recommended_side == "HOME" else "客隊"
     hkjc_tag = f" | 馬會編號：{html.escape(match.hkjc_front_end_id)}" if match.hkjc_front_end_id else ""
+    display_odds = pick_odds_override if pick_odds_override is not None else quant.avg_pick_odds
 
-    move_text = (
-        "大莊臨場升盤支持"
-        if quant.line_upgraded
-        else (
-            f"臨場降水 {quant.odds_drop:.2f}"
-            if quant.odds_drop >= 0.02
-            else ("臨場賠率平穩" if quant.odds_drop >= -0.02 else f"臨場微升 {abs(quant.odds_drop):.2f}")
-        )
-    )
-
-    reasons_lines = "\n".join(f"• {html.escape(r)}" for r in ai.key_reasons) or "• 大莊共識與基本面一致"
+    reasons_lines = "\n".join(f"• {html.escape(r)}" for r in ai.key_reasons) or "• 基本面與盤口走勢高度一致"
     risks_lines = "\n".join(f"⚠️ {html.escape(r)}" for r in ai.risk_warnings) or "⚠️ 留意臨場突發傷情"
-    quotes_txt = html.escape(" / ".join(quant.quotes_summary[:4]))
+    wh_line = quant.william_hill_trajectory or quant.euro_consensus_trajectory or "暫無歐賠走勢"
 
-    return (
-        f"<b>⚽ 亞盤高命中建議｜{tier_badge}</b>\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"<b>聯賽：</b>{html.escape(match.league_name)}{hkjc_tag}\n"
-        f"<b>賽事：</b>{html.escape(match.home_team_ch)} vs {html.escape(match.away_team_ch)}\n"
-        f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）\n\n"
+    sections = [
+        f"<b>⚽ 亞盤深度建議｜{tier_badge}</b>",
+        "━━━━━━━━━━━━━━━",
+        f"<b>聯賽：</b>{html.escape(match.league_name)}{hkjc_tag}",
+        f"<b>賽事：</b>{html.escape(match.home_team_ch)} vs {html.escape(match.away_team_ch)}",
+        f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）",
+        "",
         f"🎯 <b>建議方向：{side_label} {html.escape(pick_team_ch)} ({html.escape(pick_team_en)}) "
-        f"讓球 {html.escape(ai.recommended_line)}</b>\n"
-        f"📊 <b>外圍大莊均賠：</b>{quant.avg_pick_odds:.2f}（{quant.bookmaker_count} 間大莊，{move_text}）\n"
-        f"🏦 <b>大莊報價：</b><code>{quotes_txt}</code>\n"
-        f"🤖 <b>量化評分：</b>{quant.score}/100 ｜ <b>AI 信心：</b>{ai.confidence_score}/100\n\n"
-        f"💡 <b>核心結論：</b>{html.escape(ai.summary)}\n\n"
-        f"<b>關鍵理據：</b>\n{reasons_lines}\n\n"
-        f"<b>風險提示：</b>\n{risks_lines}\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"<i>（請於馬會 App 核對最新讓球盤口後自行決定落注）</i>"
+        f"讓球 {html.escape(ai.recommended_line)}</b>",
+        f"📊 <b>外圍參考均賠：</b>{display_odds:.2f} ｜ <b>AI 信心：</b>{ai.confidence_score}/100",
+        f"📉 <b>亞盤軌跡：</b><code>{html.escape(quant.ah_trajectory)}</code>",
+        f"🏦 <b>歐賠／威廉：</b><code>{html.escape(wh_line)}</code>",
+        "",
+        f"💡 <b>核心結論：</b>{html.escape(ai.summary)}",
+    ]
+
+    if ai.fundamentals_note:
+        sections.append(f"📋 <b>基本面與近況：</b>{html.escape(ai.fundamentals_note)}")
+    if ai.odds_intent_note:
+        sections.append(f"🔍 <b>盤口與威廉意圖：</b>{html.escape(ai.odds_intent_note)}")
+
+    sections.extend(
+        [
+            "",
+            f"<b>關鍵理據：</b>\n{reasons_lines}",
+            "",
+            f"<b>風險提示：</b>\n{risks_lines}",
+            "━━━━━━━━━━━━━━━",
+            "<i>（請於馬會 App 核對最新讓球盤口後自行決定落注）</i>",
+        ]
     )
+    return "\n".join(sections)
+
+
+def format_skipped_brief(
+    match: TrackedMatch,
+    quant: QuantSignal,
+    ai: AIAnalysisResult,
+    minutes_to_kickoff: int,
+) -> str:
+    """Format a concise Telegram brief for matches analyzed and skipped by AI."""
+    hkjc_tag = f" | {html.escape(match.hkjc_front_end_id)}" if match.hkjc_front_end_id else ""
+    wh_line = quant.william_hill_trajectory or quant.euro_consensus_trajectory or "暫無歐賠資料"
+    veto_txt = ai.veto_reason or ai.summary or "綜合勝算未達高命中門檻"
+
+    lines = [
+        f"<b>⏭️ 略過場次簡報｜信心 {ai.confidence_score}/100（不建議落注）</b>",
+        "━━━━━━━━━━━━━━━",
+        f"<b>賽事：</b>{html.escape(match.home_team_ch)} vs {html.escape(match.away_team_ch)}（{html.escape(match.league_name)}{hkjc_tag}）",
+        f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）",
+        f"📉 <b>亞盤：</b><code>{html.escape(quant.ah_trajectory)}</code>",
+        f"🏦 <b>威廉／歐賠：</b><code>{html.escape(wh_line)}</code>",
+        f"🚫 <b>略過原因：</b>{html.escape(veto_txt)}",
+    ]
+    if ai.fundamentals_note:
+        lines.append(f"📋 <b>基本面簡評：</b>{html.escape(ai.fundamentals_note)}")
+    if ai.odds_intent_note:
+        lines.append(f"🔍 <b>變賠意圖：</b>{html.escape(ai.odds_intent_note)}")
+    return "\n".join(lines)
 
 
 def format_stats_report(stats_7d: dict, stats_all: dict, title: str = "📊 命中率統計報告") -> str:
@@ -125,8 +159,11 @@ class TelegramNotifier:
         quant: QuantSignal,
         ai: AIAnalysisResult,
         minutes_to_kickoff: int,
+        pick_odds_override: Optional[float] = None,
     ) -> bool:
-        text = format_recommendation_card(match, quant, ai, minutes_to_kickoff)
+        text = format_recommendation_card(
+            match, quant, ai, minutes_to_kickoff, pick_odds_override=pick_odds_override
+        )
         keyboard = {
             "inline_keyboard": [
                 [
@@ -136,6 +173,16 @@ class TelegramNotifier:
             ]
         }
         return self.send_message(text, reply_markup=keyboard)
+
+    def send_skipped_brief(
+        self,
+        match: TrackedMatch,
+        quant: QuantSignal,
+        ai: AIAnalysisResult,
+        minutes_to_kickoff: int,
+    ) -> bool:
+        text = format_skipped_brief(match, quant, ai, minutes_to_kickoff)
+        return self.send_message(text)
 
     def send_settlement(self, rec: RecommendationRecord) -> bool:
         badge = status_label_zh(rec.status)
@@ -217,7 +264,6 @@ class TelegramCommandListener:
                 time.sleep(5)
 
     def _handle_update(self, upd: dict) -> None:
-        # 1. Inline button callbacks
         cb = upd.get("callback_query")
         if cb:
             chat_id = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
@@ -233,7 +279,6 @@ class TelegramCommandListener:
                     self.notifier.answer_callback(cb["id"], label)
             return
 
-        # 2. Text commands
         msg = upd.get("message")
         if not msg:
             return
@@ -247,8 +292,8 @@ class TelegramCommandListener:
         cmd = text.split()[0].lower()
         if cmd in {"/help", "/start"}:
             self.notifier.send_message(
-                "<b>🤖 亞盤高命中投注助手指令</b>\n"
-                "/status — 查看目前已追蹤的馬會讓球賽事\n"
+                "<b>🤖 亞盤深度解盤 AI 助手 (v2) 指令</b>\n"
+                "/status — 查看追蹤中的馬會讓球賽事與今日 API 額度\n"
                 "/stats — 查看近 7 日及歷史命中率統計\n"
                 "/scan — 立即重新同步馬會讓球盤場次"
             )
@@ -258,18 +303,22 @@ class TelegramCommandListener:
         elif cmd == "/status":
             now = datetime.now(self.settings.tz)
             matches = self.db.get_upcoming_tracked_matches(now)
+            used_quota = self.db.get_daily_api_calls(now)
+            header = f"📊 今日 API-Football 額度已用：<b>{used_quota} / 100</b>\n"
             if not matches:
-                self.notifier.send_message("目前暫無即將開賽的已追蹤賽事（可輸入 /scan 立即同步）。")
+                self.notifier.send_message(header + "目前暫無即將開賽的已追蹤賽事（可輸入 /scan 立即同步）。")
                 return
-            lines = [f"<b>📅 已追蹤即將開賽賽事（共 {len(matches)} 場）</b>"]
+            lines = [header + f"<b>📅 已追蹤即將開賽賽事（共 {len(matches)} 場）</b>"]
             for m in matches[:15]:
                 tag = "🌟五大" if m.is_big5 else "☀️日間"
+                has_early = "📸" if self.db.get_odds_snapshot(m.fixture_id, "EARLY") else ""
                 lines.append(
-                    f"• {m.kickoff.strftime('%m-%d %H:%M')} [{tag}] "
+                    f"• {m.kickoff.strftime('%m-%d %H:%M')} [{tag}]{has_early} "
                     f"{html.escape(m.home_team_ch)} vs {html.escape(m.away_team_ch)}"
                 )
+            lines.append("\n<i>（📸 表示已拍下早盤威廉與亞盤快照）</i>")
             self.notifier.send_message("\n".join(lines))
         elif cmd == "/scan":
-            self.notifier.send_message("🔄 正在同步馬會讓球盤場次，請稍候...")
+            self.notifier.send_message("🔄 正在同步馬會讓球盤場次並補拍早盤快照，請稍候...")
             summary = self.on_scan_now()
             self.notifier.send_message(summary)
