@@ -15,19 +15,40 @@ logger = logging.getLogger(__name__)
 
 HKJC_GRAPHQL_URL = "https://info.cld.hkjc.com/graphql/base/"
 
-# GraphQL query for active HKJC football matches with HDC (讓球盤) pool
+# Verified HKJC Football GraphQL query for matches offering HDC (讓球盤)
 HKJC_HDC_QUERY = """
-query matchList($startIndex: Int, $endIndex: Int, $oddsTypes: [OddsType]) {
-  matches: matchList(
+query matchList(
+  $startIndex: Int
+  $endIndex: Int
+  $startDate: String
+  $endDate: String
+  $matchIds: [String]
+  $tournIds: [String]
+  $fbOddsTypes: [FBOddsType]!
+  $fbOddsTypesM: [FBOddsType]!
+  $inplayOnly: Boolean
+  $featuredMatchesOnly: Boolean
+  $frontEndIds: [String]
+  $earlySettlementOnly: Boolean
+  $showAllMatch: Boolean
+) {
+  matches(
     startIndex: $startIndex
     endIndex: $endIndex
-    oddsTypes: $oddsTypes
-    featuredMatchesOnly: false
-    tournIds: null
-    fbOddsTypes: $oddsTypes
+    startDate: $startDate
+    endDate: $endDate
+    matchIds: $matchIds
+    tournIds: $tournIds
+    fbOddsTypes: $fbOddsTypesM
+    inplayOnly: $inplayOnly
+    featuredMatchesOnly: $featuredMatchesOnly
+    frontEndIds: $frontEndIds
+    earlySettlementOnly: $earlySettlementOnly
+    showAllMatch: $showAllMatch
   ) {
     id
     frontEndId
+    matchDate
     kickOffTime
     status
     homeTeam {
@@ -43,11 +64,18 @@ query matchList($startIndex: Int, $endIndex: Int, $oddsTypes: [OddsType]) {
       name_ch
       name_en
     }
-    foPools(oddsTypes: $oddsTypes, filters: ["top"]) {
+    poolInfo {
+      normalPools
+      sellingPools
+      definedPools
+    }
+    foPools(fbOddsTypes: $fbOddsTypes) {
       oddsType
       status
-      lines(status: ["DEFINED"]) {
+      lines {
+        status
         condition
+        main
       }
     }
   }
@@ -58,7 +86,7 @@ DEFAULT_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json",
     "Origin": "https://bet.hkjc.com",
-    "Referer": "https://bet.hkjc.com/ch/football/hdc",
+    "Referer": "https://bet.hkjc.com/",
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -77,14 +105,23 @@ class HKJCClient:
         self.tz = tz
         self.timeout = timeout_seconds
 
-    def fetch_hdc_matches(self, max_matches: int = 120) -> list[HKJCMatch]:
+    def fetch_hdc_matches(self) -> list[HKJCMatch]:
         """Return all upcoming HKJC football matches with an active HDC (讓球盤) pool."""
         payload = {
             "operationName": "matchList",
             "variables": {
-                "startIndex": 1,
-                "endIndex": max_matches,
-                "oddsTypes": ["HDC"],
+                "fbOddsTypes": ["HDC"],
+                "fbOddsTypesM": ["HDC"],
+                "startDate": None,
+                "endDate": None,
+                "tournIds": None,
+                "matchIds": None,
+                "featuredMatchesOnly": False,
+                "frontEndIds": None,
+                "earlySettlementOnly": False,
+                "showAllMatch": False,
+                "startIndex": None,
+                "endIndex": None,
             },
             "query": HKJC_HDC_QUERY,
         }
@@ -92,8 +129,11 @@ class HKJCClient:
         try:
             with httpx.Client(timeout=self.timeout, headers=DEFAULT_HEADERS, follow_redirects=True) as client:
                 resp = client.post(HKJC_GRAPHQL_URL, json=payload)
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    raise HKJCClientError(f"HTTP {resp.status_code}: {resp.text[:300]}")
                 body = resp.json()
+        except HKJCClientError:
+            raise
         except Exception as exc:
             raise HKJCClientError(f"無法連線馬會 GraphQL 介面：{exc}") from exc
 
@@ -120,7 +160,11 @@ class HKJCClient:
 
         pools = item.get("foPools") or []
         hdc_pool = next((p for p in pools if p.get("oddsType") == "HDC"), None)
-        if not hdc_pool:
+        pool_info = item.get("poolInfo") or {}
+        selling_pools = pool_info.get("sellingPools") or []
+        normal_pools = pool_info.get("normalPools") or []
+
+        if not hdc_pool and "HDC" not in selling_pools and "HDC" not in normal_pools:
             return None
 
         try:
@@ -129,8 +173,13 @@ class HKJCClient:
             logger.debug("略過無法解析開賽時間的馬會賽事：%s", kickoff_raw)
             return None
 
-        lines = hdc_pool.get("lines") or []
-        hkjc_line = lines[0].get("condition") if lines and isinstance(lines[0], dict) else None
+        hkjc_line: Optional[str] = None
+        if hdc_pool:
+            lines = hdc_pool.get("lines") or []
+            main_line = next((ln for ln in lines if isinstance(ln, dict) and ln.get("main")), None)
+            chosen = main_line or (lines[0] if lines and isinstance(lines[0], dict) else None)
+            if chosen and chosen.get("condition"):
+                hkjc_line = str(chosen["condition"])
 
         home = item.get("homeTeam") or {}
         away = item.get("awayTeam") or {}
@@ -147,5 +196,5 @@ class HKJCClient:
             away_en=str(away.get("name_en", "")),
             kickoff=kickoff,
             has_hdc=True,
-            hkjc_hdc_line=str(hkjc_line) if hkjc_line else None,
+            hkjc_hdc_line=hkjc_line,
         )
