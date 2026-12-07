@@ -115,7 +115,7 @@ class Settings:
     )
     ai_model: str = field(
         default_factory=lambda: (
-            os.getenv("AI_MODEL") or os.getenv("GEMINI_MODEL") or "deepseek/deepseek-chat-v3-0324:free"
+            os.getenv("AI_MODEL") or os.getenv("GEMINI_MODEL") or "openrouter/free"
         ).strip()
     )
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())

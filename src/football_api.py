@@ -91,6 +91,9 @@ class APIFootballClient:
         errors = data.get("errors")
         if errors:
             logger.warning("API-Football (%s) 回傳警告/錯誤：%s", endpoint, errors)
+            # Cache plan-restricted errors for 12h so we don't keep burning free quota on them
+            if cache_key and isinstance(errors, dict) and "plan" in errors:
+                self.db.set_cache(cache_key, {"response": [], "errors": errors}, ttl_minutes=720)
 
         if cache_key and ttl_minutes > 0 and not errors:
             self.db.set_cache(cache_key, data, ttl_minutes=ttl_minutes)

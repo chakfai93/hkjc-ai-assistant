@@ -294,6 +294,7 @@ class AssistantOrchestrator:
             ai_res = self.analyzer.analyze(match, quant, fundamentals)
         except Exception as exc:
             logger.error("AI 深度解盤失敗 (fixture=%s)：%s", fixture_id, exc)
+            self._notify_ai_error_throttled(f"{match.home_team_ch} vs {match.away_team_ch}", str(exc))
             return
 
         now = datetime.now(self.settings.tz)
@@ -413,6 +414,32 @@ class AssistantOrchestrator:
             logger.info("本次共完成結算 %d 場推薦賽事", settled_count)
         return settled_count
 
+    def _notify_ai_error_throttled(self, match_label: str, err_msg: str) -> None:
+        now = datetime.now(self.settings.tz)
+        last_alert = self.db.get_state("last_ai_alert_at", "")
+        if last_alert:
+            try:
+                last_dt = datetime.fromisoformat(last_alert).astimezone(self.settings.tz)
+                if (now - last_dt) < timedelta(hours=2):
+                    return
+            except ValueError:
+                pass
+        self.db.set_state("last_ai_alert_at", now.isoformat())
+        self.notifier.send_message(
+            f"⚠️ <b>AI 解盤呼叫失敗</b>\n"
+            f"場次：{match_label}\n"
+            f"原因：<code>{err_msg[:280]}</code>\n"
+            f"請檢查 Zeabur 的 <code>AI_MODEL</code> 與 <code>AI_API_KEY</code>，或傳送 /testai 測試連線。"
+        )
+
+    def test_ai_connection(self) -> str:
+        ok, detail = self.analyzer.health_check()
+        if ok:
+            logger.info("✅ AI 連線自檢成功，實際回應模型：%s", detail)
+            return f"✅ AI 連線正常（實際模型：<code>{detail}</code>）"
+        logger.error("❌ AI 連線自檢失敗：%s", detail)
+        return f"❌ AI 連線失敗：<code>{detail[:260]}</code>"
+
     def send_weekly_report(self) -> None:
         report = format_stats_report(
             self.db.get_stats(days=7),
@@ -455,9 +482,11 @@ class AssistantOrchestrator:
             db=self.db,
             notifier=self.notifier,
             on_scan_now=self.sync_schedule,
+            on_test_ai=self.test_ai_connection,
         )
         listener.start()
 
+        ai_status = self.test_ai_connection()
         startup_summary = self.sync_schedule()
         self.notifier.send_message(
             f"🚀 <b>亞盤深度解盤 AI 助手 (v2) 已啟動</b>\n"
@@ -465,6 +494,7 @@ class AssistantOrchestrator:
             f"{self.settings.daytime_end_hour:02d}:59）\n"
             f"• 模式：三段全市場快照（早盤→T-50m→T-15m）＋威廉變賠與深度基本面解盤\n"
             f"• 推送：開賽前 {self.settings.notify_before_minutes} 分鐘（含略過場次簡報）\n"
+            f"• {ai_status}\n"
             f"• {startup_summary}"
         )
 

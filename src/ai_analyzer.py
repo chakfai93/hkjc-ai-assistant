@@ -151,7 +151,11 @@ class AIAnalyzer:
     def _use_gemini(self) -> bool:
         return self.settings.ai_provider == "gemini"
 
-    def _call_openai_compatible(self, prompt: str) -> tuple[str, str]:
+    def _call_openai_compatible(
+        self,
+        prompt: str,
+        system_instruction: str = SYSTEM_INSTRUCTION,
+    ) -> tuple[str, str]:
         if not self.settings.ai_api_key:
             raise RuntimeError("尚未設定 AI_API_KEY（可使用 OpenRouter / DeepSeek / Groq 金鑰）")
 
@@ -164,29 +168,84 @@ class AIAnalyzer:
             "HTTP-Referer": "https://github.com/hkjc-ai-assistant",
             "X-Title": "HKJC Asian Handicap Assistant",
         }
-        payload = {
-            "model": self.settings.ai_model,
-            "temperature": 0.2,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": SYSTEM_INSTRUCTION},
-                {"role": "user", "content": prompt},
-            ],
-        }
 
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(url, headers=headers, json=payload)
-            if resp.status_code == 400 and "response_format" in resp.text:
-                payload.pop("response_format", None)
-                resp = client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        # Build candidate models: configured model first, plus automatic OpenRouter free router fallback
+        models_to_try = [self.settings.ai_model]
+        if "openrouter.ai" in self.settings.ai_base_url.lower() and "openrouter/free" not in models_to_try:
+            models_to_try.append("openrouter/free")
 
-        choices = data.get("choices") or []
-        if not choices:
-            raise RuntimeError(f"AI 回應缺少 choices：{data}")
-        content = (choices[0].get("message") or {}).get("content") or "{}"
-        return str(content), self.settings.ai_model
+        last_error: Exception | None = None
+        for model_slug in models_to_try:
+            payload = {
+                "model": model_slug,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": prompt},
+                ],
+            }
+            try:
+                with httpx.Client(timeout=self.timeout) as client:
+                    resp = client.post(url, headers=headers, json=payload)
+                    # Some free models reject response_format; retry once without it
+                    if resp.status_code == 400 and (
+                        "response_format" in resp.text or "json" in resp.text.lower()
+                    ):
+                        payload.pop("response_format", None)
+                        resp = client.post(url, headers=headers, json=payload)
+
+                    if resp.status_code in {404, 429, 502, 503} and model_slug != models_to_try[-1]:
+                        logger.warning(
+                            "AI 模型 %s 回傳 HTTP %d (%s)，自動切換至備援模型...",
+                            model_slug,
+                            resp.status_code,
+                            resp.text[:160],
+                        )
+                        continue
+
+                    if resp.status_code >= 400:
+                        logger.error(
+                            "AI 呼叫失敗 (model=%s, HTTP %d)：%s",
+                            model_slug,
+                            resp.status_code,
+                            resp.text[:300],
+                        )
+                    resp.raise_for_status()
+                    data = resp.json()
+
+                choices = data.get("choices") or []
+                if not choices:
+                    raise RuntimeError(f"AI 回應缺少 choices：{data}")
+                content = (choices[0].get("message") or {}).get("content") or "{}"
+                actual_model = str(data.get("model") or model_slug)
+                return str(content), actual_model
+            except Exception as exc:
+                last_error = exc
+                if model_slug != models_to_try[-1]:
+                    logger.warning("AI 模型 %s 呼叫異常 (%s)，改試備援模型...", model_slug, exc)
+                    continue
+                raise
+
+        assert last_error is not None
+        raise last_error
+
+    def health_check(self) -> tuple[bool, str]:
+        """Run a tiny JSON ping to verify AI API key & model are live."""
+        ping_prompt = '請只回覆純 JSON：{"ok": true}'
+        try:
+            if self._use_gemini():
+                raw, used_model = self._call_gemini(ping_prompt)
+            else:
+                raw, used_model = self._call_openai_compatible(
+                    ping_prompt, system_instruction="你是一個測試助手，只輸出合法 JSON。"
+                )
+            parsed = _extract_json(raw)
+            if parsed.get("ok") is True or isinstance(parsed, dict):
+                return True, used_model
+            return False, f"回應格式異常：{raw[:120]}"
+        except Exception as exc:
+            return False, str(exc)
 
     def _call_gemini(self, prompt: str) -> tuple[str, str]:
         api_key = self.settings.gemini_api_key or self.settings.ai_api_key

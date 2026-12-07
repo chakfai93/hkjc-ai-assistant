@@ -220,11 +220,13 @@ class TelegramCommandListener:
         db: Database,
         notifier: TelegramNotifier,
         on_scan_now: Callable[[], str],
+        on_test_ai: Optional[Callable[[], str]] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.notifier = notifier
         self.on_scan_now = on_scan_now
+        self.on_test_ai = on_test_ai
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._base_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
@@ -295,8 +297,15 @@ class TelegramCommandListener:
                 "<b>🤖 亞盤深度解盤 AI 助手 (v2) 指令</b>\n"
                 "/status — 查看追蹤中的馬會讓球賽事與今日 API 額度\n"
                 "/stats — 查看近 7 日及歷史命中率統計\n"
-                "/scan — 立即重新同步馬會讓球盤場次"
+                "/scan — 立即重新同步馬會讓球盤場次\n"
+                "/testai — 測試 AI 模型連線是否正常"
             )
+        elif cmd == "/testai":
+            if self.on_test_ai:
+                self.notifier.send_message("🧪 正在測試 AI 模型連線，請稍候...")
+                self.notifier.send_message(self.on_test_ai())
+            else:
+                self.notifier.send_message("此環境未掛載 AI 測試功能。")
         elif cmd == "/stats":
             report = format_stats_report(self.db.get_stats(days=7), self.db.get_stats(days=None))
             self.notifier.send_message(report)
