@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 from datetime import datetime
 from typing import Literal, Optional
 
@@ -35,10 +37,24 @@ class APIQuotaExceeded(RuntimeError):
 
 
 class APIFootballClient:
+    # Free tier allows 10 requests/minute -> space uncached calls by >= 6.3s safely across threads
+    _rate_lock = threading.Lock()
+    _last_request_monotonic: float = 0.0
+    MIN_CALL_INTERVAL_SECONDS: float = 6.3
+
     def __init__(self, settings: Settings, db: Database, timeout_seconds: float = 25.0) -> None:
         self.settings = settings
         self.db = db
         self.timeout = timeout_seconds
+
+    @classmethod
+    def _wait_rate_limit_slot(cls) -> None:
+        with cls._rate_lock:
+            now = time.monotonic()
+            elapsed = now - cls._last_request_monotonic
+            if elapsed < cls.MIN_CALL_INTERVAL_SECONDS:
+                time.sleep(cls.MIN_CALL_INTERVAL_SECONDS - elapsed)
+            cls._last_request_monotonic = time.monotonic()
 
     def _can_spend_quota(self, priority: QuotaPriority) -> bool:
         used = self.db.get_daily_api_calls()
@@ -79,12 +95,20 @@ class APIFootballClient:
             ),
         }
         url = f"{API_FOOTBALL_BASE}/{endpoint.lstrip('/')}"
-        with httpx.Client(timeout=self.timeout, headers=headers) as client:
-            resp = client.get(url, params=params)
-            if resp.status_code >= 400:
-                logger.error("API-Football HTTP %d 回應摘要：%s", resp.status_code, resp.text[:300])
-            resp.raise_for_status()
-            data = resp.json()
+        data: dict = {}
+        for attempt in range(2):
+            self._wait_rate_limit_slot()
+            with httpx.Client(timeout=self.timeout, headers=headers) as client:
+                resp = client.get(url, params=params)
+                if resp.status_code == 429 and attempt == 0:
+                    logger.warning("API-Football 觸發每分鐘限流 (429)，等待 15 秒後自動重試...")
+                    time.sleep(15)
+                    continue
+                if resp.status_code >= 400:
+                    logger.error("API-Football HTTP %d 回應摘要：%s", resp.status_code, resp.text[:300])
+                resp.raise_for_status()
+                data = resp.json()
+                break
 
         self.db.increment_daily_api_calls()
 
