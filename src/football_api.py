@@ -414,7 +414,26 @@ class APIFootballClient:
                     if not paired_lines:
                         continue
 
-                    for ln in paired_lines[:2]:
+                    # Filter strictly to true balanced main Asian Handicap lines (rejects DNB / alternate side-lines like 0 @ 1.43/2.55)
+                    balanced_lines = [
+                        ln
+                        for ln in paired_lines
+                        if 1.60 <= home_by_line[ln] <= 2.50
+                        and 1.60 <= away_by_home_line[ln] <= 2.50
+                        and abs(home_by_line[ln] - away_by_home_line[ln]) <= 0.55
+                    ]
+                    if balanced_lines:
+                        best_bal = abs(home_by_line[balanced_lines[0]] - away_by_home_line[balanced_lines[0]])
+                        selected_lines = [
+                            ln
+                            for ln in balanced_lines[:2]
+                            if abs(home_by_line[ln] - away_by_home_line[ln]) <= best_bal + 0.18
+                        ]
+                    else:
+                        # Fallback: only keep the single most balanced line if nothing met strict balance
+                        selected_lines = paired_lines[:1]
+
+                    for ln in selected_lines:
                         quotes.append(
                             BookmakerAHQuote(
                                 bookmaker_id=bk_id,

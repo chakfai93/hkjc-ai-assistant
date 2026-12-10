@@ -1,7 +1,8 @@
-"""v2 Market Analysis & Quant Engine: 3-stage AH movement, William Hill 1X2 intent, and Euro-Asian conversion."""
+"""v2.1 Market Analysis & Quant Engine: balanced main AH line, HKJC anchor, William Hill 1X2 & unambiguous labels."""
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Optional
 
@@ -20,39 +21,64 @@ def format_line(line: float) -> str:
     return f"{sign}{line:g}"
 
 
+def format_home_line_zh(home_line: float) -> str:
+    """Unambiguous short label for a home-perspective Asian Handicap line."""
+    if abs(home_line) < 1e-9:
+        return "平手0"
+    if home_line < 0:
+        return f"主讓{format_line(home_line)}"
+    return f"主受讓{format_line(home_line)}(客讓{format_line(-home_line)})"
+
+
+def describe_handicap_zh(home_ch: str, away_ch: str, home_line: float) -> str:
+    """Zero-ambiguity Chinese explanation of favourite (讓球方/上盤) vs underdog (受讓方/下盤)."""
+    if abs(home_line) < 1e-9:
+        return f"平手盤 0 球（{home_ch} 與 {away_ch} 互不讓球）"
+    if home_line < 0:
+        return (
+            f"主隊 {home_ch} 讓 {format_line(home_line)} 球〔上盤／讓球方〕｜"
+            f"客隊 {away_ch} 受讓 {format_line(-home_line)} 球〔下盤／受讓方〕"
+        )
+    return (
+        f"客隊 {away_ch} 讓 {format_line(-home_line)} 球〔上盤／讓球方〕｜"
+        f"主隊 {home_ch} 受讓 {format_line(home_line)} 球〔下盤／受讓方〕"
+    )
+
+
+def format_pick_zh(side: Side, team_ch: str, pick_line: float) -> str:
+    side_label = "主隊" if side == "HOME" else "客隊"
+    if abs(pick_line) < 1e-9:
+        return f"{side_label} {team_ch} 平手盤 0 球"
+    if pick_line < 0:
+        return f"{side_label} {team_ch} 讓 {format_line(pick_line)} 球〔上盤〕"
+    return f"{side_label} {team_ch} 受讓 {format_line(pick_line)} 球〔下盤〕"
+
+
+def parse_hkjc_hdc_condition(condition: str) -> Optional[float]:
+    """Parse HKJC HDC home condition string (e.g. '-1/-1.5', '+0.5/+1', '0/-0.5', '-1.5') to float."""
+    if not condition:
+        return None
+    cleaned = condition.strip().replace("[", "").replace("]", "")
+    parts = re.findall(r"[+-]?\d+(?:\.\d+)?", cleaned)
+    if not parts:
+        return None
+    try:
+        nums = [float(p) for p in parts[:2]]
+    except ValueError:
+        return None
+    if len(nums) == 1:
+        val = nums[0]
+    else:
+        val = (nums[0] + nums[1]) / 2.0
+    val = round(val, 2)
+    return 0.0 if abs(val) < 1e-9 else val
+
+
 def _group_by_line(quotes: list[BookmakerAHQuote]) -> dict[float, list[BookmakerAHQuote]]:
     grouped: dict[float, dict[int, BookmakerAHQuote]] = defaultdict(dict)
     for q in quotes:
         grouped[q.home_line][q.bookmaker_id] = q
     return {line: list(bk_map.values()) for line, bk_map in grouped.items()}
-
-
-def _pick_consensus_line(
-    grouped: dict[float, list[BookmakerAHQuote]],
-    settings: Settings,
-    allow_relaxed: bool = False,
-) -> tuple[Optional[float], list[BookmakerAHQuote]]:
-    min_bk = 1 if allow_relaxed else settings.min_bookmakers
-    candidates: list[tuple[float, list[BookmakerAHQuote], float, float]] = []
-    for line, qs in grouped.items():
-        if len(qs) < min_bk:
-            continue
-        if not allow_relaxed and settings.exclude_level_ball and abs(line) < 1e-9:
-            continue
-        total_weight = sum(q.weight for q in qs)
-        avg_home = sum(q.home_odds * q.weight for q in qs) / total_weight
-        avg_away = sum(q.away_odds * q.weight for q in qs) / total_weight
-        fav_odds = min(avg_home, avg_away)
-        in_band = 1.0 if settings.min_pick_odds <= fav_odds <= settings.max_pick_odds else 0.0
-        balance = abs(avg_home - avg_away)
-        candidates.append((line, qs, total_weight + in_band * 2.0, balance))
-
-    if not candidates:
-        return None, []
-
-    candidates.sort(key=lambda x: (-x[2], x[3]))
-    best_line, best_quotes, _, _ = candidates[0]
-    return best_line, best_quotes
 
 
 def _euro_fav_to_fair_ah(fav_odds: float) -> float:
@@ -90,6 +116,65 @@ def _find_william_hill(quotes: list[Bookmaker1X2Quote]) -> Optional[Bookmaker1X2
         if q.bookmaker_id == WILLIAM_HILL_ID or "william hill" in q.bookmaker_name.lower():
             return q
     return None
+
+
+def _estimate_fair_home_line(euro_quotes: list[Bookmaker1X2Quote]) -> Optional[float]:
+    if not euro_quotes:
+        return None
+    wh = _find_william_hill(euro_quotes)
+    avg = _avg_1x2(euro_quotes)
+    ref_h, _ref_d, ref_a = (wh.home_odds, wh.draw_odds, wh.away_odds) if wh else avg  # type: ignore[misc]
+    if ref_h <= ref_a:
+        return _euro_fav_to_fair_ah(ref_h)
+    fair_away = _euro_fav_to_fair_ah(ref_a)
+    val = round(-fair_away, 2)
+    return 0.0 if abs(val) < 1e-9 else val
+
+
+def _pick_consensus_line(
+    grouped: dict[float, list[BookmakerAHQuote]],
+    settings: Settings,
+    allow_relaxed: bool = False,
+    anchor_home_line: Optional[float] = None,
+) -> tuple[Optional[float], list[BookmakerAHQuote]]:
+    """Select the TRUE balanced main Asian Handicap line (never DNB / alternate side-lines like 0 @ 1.43/2.55)."""
+    min_bk = 1 if allow_relaxed else settings.min_bookmakers
+    candidates: list[tuple[float, list[BookmakerAHQuote], float, float]] = []
+
+    for line, qs in grouped.items():
+        if len(qs) < min_bk:
+            continue
+        if not allow_relaxed and settings.exclude_level_ball and abs(line) < 1e-9:
+            continue
+
+        total_weight = sum(q.weight for q in qs)
+        avg_home = sum(q.home_odds * q.weight for q in qs) / total_weight
+        avg_away = sum(q.away_odds * q.weight for q in qs) / total_weight
+        balance = abs(avg_home - avg_away)
+
+        # True main Asian Handicap lines are balanced around 1.80-2.10 on BOTH sides.
+        # Heavily penalize lopsided side-lines (e.g. 1.43 / 2.55 -> balance = 1.12).
+        is_balanced_main = 1.65 <= avg_home <= 2.40 and 1.65 <= avg_away <= 2.40 and balance <= 0.45
+        rank_score = (20.0 if is_balanced_main else -25.0) - (balance * 18.0) + min(total_weight, 6.0) * 1.5
+
+        # Anchor bonus if HKJC main HDC line or 1X2 fair line is available
+        if anchor_home_line is not None:
+            dist = abs(line - anchor_home_line)
+            if dist <= 0.25:
+                rank_score += 12.0
+            elif dist <= 0.50:
+                rank_score += 6.0
+            elif dist >= 1.0:
+                rank_score -= 12.0 * dist
+
+        candidates.append((line, qs, rank_score, balance))
+
+    if not candidates:
+        return None, []
+
+    candidates.sort(key=lambda x: (-x[2], x[3]))
+    best_line, best_quotes, _, _ = candidates[0]
+    return best_line, best_quotes
 
 
 def _build_1x2_trajectory(
@@ -135,19 +220,21 @@ def _build_1x2_trajectory(
 def _build_ah_trajectory(
     snapshots: list[tuple[str, OddsSnapshot]],
     settings: Settings,
+    anchor_home_line: Optional[float],
 ) -> str:
     parts: list[str] = []
     for label, snap in snapshots:
         if not snap.quotes:
             continue
         grp = _group_by_line(snap.quotes)
-        ln, qs = _pick_consensus_line(grp, settings, allow_relaxed=True)
+        snap_anchor = anchor_home_line if anchor_home_line is not None else _estimate_fair_home_line(snap.euro_quotes)
+        ln, qs = _pick_consensus_line(grp, settings, allow_relaxed=True, anchor_home_line=snap_anchor)
         if ln is None or not qs:
             continue
         tw = sum(q.weight for q in qs)
         ah = sum(q.home_odds * q.weight for q in qs) / tw
         aa = sum(q.away_odds * q.weight for q in qs) / tw
-        parts.append(f"{label}[主{format_line(ln)} {ah:.2f}/{aa:.2f}]")
+        parts.append(f"{label}[{format_home_line_zh(ln)} 主{ah:.2f}/客{aa:.2f}]")
     return " → ".join(parts) if parts else "暫無亞盤軌跡"
 
 
@@ -183,8 +270,8 @@ def _build_euro_asian_comparison(
             verdict = "歐亞盤口吻合"
 
     return (
-        f"參考 {ref_name}({ref_h:.2f}/{ref_d:.2f}/{ref_a:.2f}) 折合主隊理論盤口約 {format_line(fair_home_line)}，"
-        f"實際亞盤 {format_line(consensus_home_line)} → {verdict}"
+        f"參考 {ref_name}(主{ref_h:.2f}/和{ref_d:.2f}/客{ref_a:.2f}) 折合理論盤口約「{format_home_line_zh(fair_home_line)}」，"
+        f"外圍實際主盤「{format_home_line_zh(consensus_home_line)}」 → {verdict}"
     )
 
 
@@ -205,8 +292,13 @@ def evaluate_quant_signal(
     earlier: Optional[OddsSnapshot],
     settings: Settings,
     early: Optional[OddsSnapshot] = None,
+    hkjc_hdc_line: str = "",
 ) -> QuantSignal:
-    """Evaluate 3-stage Asian Handicap, William Hill 1X2 movement, Euro-Asian alignment & quant score."""
+    """Evaluate 3-stage balanced Asian Handicap, William Hill 1X2 movement, Euro-Asian alignment & quant score."""
+    hkjc_anchor = parse_hkjc_hdc_condition(hkjc_hdc_line)
+    euro_anchor = _estimate_fair_home_line(current.euro_quotes)
+    anchor_home_line = hkjc_anchor if hkjc_anchor is not None else euro_anchor
+
     ordered_snaps: list[tuple[str, OddsSnapshot]] = []
     if early is not None:
         ordered_snaps.append(("早盤", early))
@@ -216,7 +308,7 @@ def evaluate_quant_signal(
 
     wh_traj = _build_1x2_trajectory(ordered_snaps, william_only=True)
     euro_traj = _build_1x2_trajectory(ordered_snaps, william_only=False)
-    ah_traj = _build_ah_trajectory(ordered_snaps, settings)
+    ah_traj = _build_ah_trajectory(ordered_snaps, settings, anchor_home_line)
     ou_sum = _build_ou_summary(current)
 
     if not current.quotes:
@@ -240,11 +332,14 @@ def evaluate_quant_signal(
         )
 
     grouped = _group_by_line(current.quotes)
-    consensus_home_line, line_quotes = _pick_consensus_line(grouped, settings)
+    consensus_home_line, line_quotes = _pick_consensus_line(
+        grouped, settings, anchor_home_line=anchor_home_line
+    )
     strict_blocked_reason = ""
     if consensus_home_line is None or not line_quotes:
-        # Relaxed lookup so AI still has full line data when analyze_every_match=True
-        consensus_home_line, line_quotes = _pick_consensus_line(grouped, settings, allow_relaxed=True)
+        consensus_home_line, line_quotes = _pick_consensus_line(
+            grouped, settings, allow_relaxed=True, anchor_home_line=anchor_home_line
+        )
         strict_blocked_reason = f"有效大莊數不足（需至少 {settings.min_bookmakers} 間）或屬平手盤"
 
     if consensus_home_line is None or not line_quotes:
@@ -281,13 +376,11 @@ def evaluate_quant_signal(
     odds_spread = round(max(side_odds) - min(side_odds), 3)
 
     quotes_summary = [
-        f"{q.bookmaker_name}: {format_line(pick_line)} @ "
-        f"{(q.home_odds if side == 'HOME' else q.away_odds):.2f}"
+        f"{q.bookmaker_name}: {format_home_line_zh(consensus_home_line)} (主{q.home_odds:.2f}/客{q.away_odds:.2f})"
         for q in sorted(line_quotes, key=lambda x: -x.weight)
     ]
     euro_asian = _build_euro_asian_comparison(current, consensus_home_line)
 
-    # Compare against baseline snapshot (prefer T50 for late steam, fall back to EARLY)
     baseline = earlier if (earlier and earlier.quotes) else (early if (early and early.quotes) else None)
     odds_drop = 0.0
     line_upgraded = False
@@ -297,7 +390,9 @@ def evaluate_quant_signal(
     if baseline and baseline.quotes:
         prev_grouped = _group_by_line(baseline.quotes)
         prev_same_line = prev_grouped.get(consensus_home_line)
-        prev_main_line, _ = _pick_consensus_line(prev_grouped, settings, allow_relaxed=True)
+        prev_main_line, _ = _pick_consensus_line(
+            prev_grouped, settings, allow_relaxed=True, anchor_home_line=anchor_home_line
+        )
 
         if prev_main_line is not None and abs(prev_main_line - consensus_home_line) >= 0.25:
             if (side == "HOME" and consensus_home_line < prev_main_line) or (
@@ -305,12 +400,12 @@ def evaluate_quant_signal(
             ):
                 line_upgraded = True
                 reasons.append(
-                    f"大莊升盤支持（主盤 {format_line(prev_main_line)} → {format_line(consensus_home_line)}）"
+                    f"大莊升盤支持（{format_home_line_zh(prev_main_line)} → {format_home_line_zh(consensus_home_line)}）"
                 )
             else:
                 line_downgraded = True
                 reasons.append(
-                    f"⚠️ 盤口逆向退盤（主盤 {format_line(prev_main_line)} → {format_line(consensus_home_line)}）"
+                    f"⚠️ 盤口逆向退盤（{format_home_line_zh(prev_main_line)} → {format_home_line_zh(consensus_home_line)}）"
                 )
 
         if prev_same_line:
@@ -321,7 +416,6 @@ def evaluate_quant_signal(
             )
             odds_drop = round(prev_pick_odds - avg_pick_odds, 3)
 
-    # Calculate quant score (0-100) as a structured signal for AI
     score = 52
     if avg_pick_odds <= 1.65:
         score += 22
@@ -368,7 +462,6 @@ def evaluate_quant_signal(
 
     score = max(0, min(100, score))
 
-    # Strict gate checks (used when analyze_every_match=False or for quant badge)
     reject_reason = strict_blocked_reason
     if not reject_reason:
         if avg_pick_odds > settings.max_pick_odds:

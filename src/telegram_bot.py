@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from .config import Settings
 from .db import Database
 from .models import AIAnalysisResult, QuantSignal, RecommendationRecord, TrackedMatch
-from .quant_filter import format_line
+from .quant_filter import describe_handicap_zh, format_line, format_pick_zh
 from .settlement import status_label_zh
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,14 @@ def format_recommendation_card(
     tier_badge = "🔥 高信心精選" if ai.confidence_tier == "HIGH" else "✅ 穩健精選"
     pick_team_ch = match.home_team_ch if ai.recommended_side == "HOME" else match.away_team_ch
     pick_team_en = match.home_team if ai.recommended_side == "HOME" else match.away_team
-    side_label = "主隊" if ai.recommended_side == "HOME" else "客隊"
+    pick_line_val = (
+        quant.consensus_home_line if ai.recommended_side == "HOME" else round(-quant.consensus_home_line, 2)
+    )
+    if abs(pick_line_val) < 1e-9:
+        pick_line_val = 0.0
+    pick_zh = format_pick_zh(ai.recommended_side, pick_team_ch, pick_line_val)
     hkjc_tag = f" | 馬會編號：{html.escape(match.hkjc_front_end_id)}" if match.hkjc_front_end_id else ""
+    hkjc_line_note = f"（馬會主盤：{html.escape(match.hkjc_hdc_line)}）" if match.hkjc_hdc_line else ""
     display_odds = pick_odds_override if pick_odds_override is not None else quant.avg_pick_odds
 
     reasons_lines = "\n".join(f"• {html.escape(r)}" for r in ai.key_reasons) or "• 基本面與盤口走勢高度一致"
@@ -41,11 +47,10 @@ def format_recommendation_card(
         f"<b>⚽ 亞盤深度建議｜{tier_badge}</b>",
         "━━━━━━━━━━━━━━━",
         f"<b>聯賽：</b>{html.escape(match.league_name)}{hkjc_tag}",
-        f"<b>賽事：</b>{html.escape(match.home_team_ch)} vs {html.escape(match.away_team_ch)}",
+        f"<b>賽事：</b>{html.escape(match.home_team_ch)}（主） vs {html.escape(match.away_team_ch)}（客）",
         f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）",
         "",
-        f"🎯 <b>建議方向：{side_label} {html.escape(pick_team_ch)} ({html.escape(pick_team_en)}) "
-        f"讓球 {html.escape(ai.recommended_line)}</b>",
+        f"🎯 <b>建議方向：{html.escape(pick_zh)} ({html.escape(pick_team_en)})</b>{hkjc_line_note}",
         f"📊 <b>外圍參考均賠：</b>{display_odds:.2f} ｜ <b>AI 信心：</b>{ai.confidence_score}/100",
         f"📉 <b>亞盤軌跡：</b><code>{html.escape(quant.ah_trajectory)}</code>",
         f"🏦 <b>歐賠／威廉：</b><code>{html.escape(wh_line)}</code>",
@@ -79,14 +84,17 @@ def format_skipped_brief(
 ) -> str:
     """Format a concise Telegram brief for matches analyzed and skipped by AI."""
     hkjc_tag = f" | {html.escape(match.hkjc_front_end_id)}" if match.hkjc_front_end_id else ""
+    hkjc_line_note = f" ｜ 馬會主盤：{html.escape(match.hkjc_hdc_line)}" if match.hkjc_hdc_line else ""
+    handicap_desc = describe_handicap_zh(match.home_team_ch, match.away_team_ch, quant.consensus_home_line)
     wh_line = quant.william_hill_trajectory or quant.euro_consensus_trajectory or "暫無歐賠資料"
     veto_txt = ai.veto_reason or ai.summary or "綜合勝算未達高命中門檻"
 
     lines = [
         f"<b>⏭️ 略過場次簡報｜信心 {ai.confidence_score}/100（不建議落注）</b>",
         "━━━━━━━━━━━━━━━",
-        f"<b>賽事：</b>{html.escape(match.home_team_ch)} vs {html.escape(match.away_team_ch)}（{html.escape(match.league_name)}{hkjc_tag}）",
-        f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）",
+        f"<b>賽事：</b>{html.escape(match.home_team_ch)}（主） vs {html.escape(match.away_team_ch)}（客）（{html.escape(match.league_name)}{hkjc_tag}）",
+        f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）{hkjc_line_note}",
+        f"⚖️ <b>主盤關係：</b>{html.escape(handicap_desc)}",
         f"📉 <b>亞盤：</b><code>{html.escape(quant.ah_trajectory)}</code>",
         f"🏦 <b>威廉／歐賠：</b><code>{html.escape(wh_line)}</code>",
         f"🚫 <b>略過原因：</b>{html.escape(veto_txt)}",

@@ -230,6 +230,7 @@ def match_hkjc_to_fixtures(
                 is_big5=big5,
                 hkjc_front_end_id=hkjc.front_end_id,
                 hkjc_match_id=hkjc.hkjc_id,
+                hkjc_hdc_line=hkjc.hkjc_hdc_line or "",
                 hkjc_verified=True,
             )
         )

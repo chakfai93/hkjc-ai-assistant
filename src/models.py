@@ -43,6 +43,7 @@ class TrackedMatch:
     is_big5: bool
     hkjc_front_end_id: str = ""
     hkjc_match_id: str = ""
+    hkjc_hdc_line: str = ""
     hkjc_verified: bool = True
 
 

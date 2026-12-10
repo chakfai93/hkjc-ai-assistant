@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS tracked_matches (
     is_big5 INTEGER NOT NULL,
     hkjc_front_end_id TEXT NOT NULL DEFAULT '',
     hkjc_match_id TEXT NOT NULL DEFAULT '',
+    hkjc_hdc_line TEXT NOT NULL DEFAULT '',
     hkjc_verified INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL
 );
@@ -133,6 +134,10 @@ class Database:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Safe migration for existing DBs missing hkjc_hdc_line
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(tracked_matches)").fetchall()}
+            if "hkjc_hdc_line" not in cols:
+                conn.execute("ALTER TABLE tracked_matches ADD COLUMN hkjc_hdc_line TEXT NOT NULL DEFAULT ''")
 
     # ---- KV State & Daily API Quota Tracking ----
     def get_state(self, key: str, default: str = "") -> str:
@@ -222,8 +227,8 @@ class Database:
                     fixture_id, league_id, league_name, season,
                     home_team, away_team, home_team_ch, away_team_ch,
                     kickoff, is_big5, hkjc_front_end_id, hkjc_match_id,
-                    hkjc_verified, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    hkjc_hdc_line, hkjc_verified, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(fixture_id) DO UPDATE SET
                     league_name = excluded.league_name,
                     home_team_ch = excluded.home_team_ch,
@@ -232,6 +237,7 @@ class Database:
                     is_big5 = excluded.is_big5,
                     hkjc_front_end_id = excluded.hkjc_front_end_id,
                     hkjc_match_id = excluded.hkjc_match_id,
+                    hkjc_hdc_line = excluded.hkjc_hdc_line,
                     hkjc_verified = excluded.hkjc_verified,
                     updated_at = excluded.updated_at
                 """,
@@ -248,6 +254,7 @@ class Database:
                     1 if match.is_big5 else 0,
                     match.hkjc_front_end_id,
                     match.hkjc_match_id,
+                    match.hkjc_hdc_line,
                     1 if match.hkjc_verified else 0,
                     now_iso,
                 ),
@@ -284,6 +291,7 @@ class Database:
             is_big5=bool(row["is_big5"]),
             hkjc_front_end_id=row["hkjc_front_end_id"],
             hkjc_match_id=row["hkjc_match_id"],
+            hkjc_hdc_line=row["hkjc_hdc_line"] if "hkjc_hdc_line" in row.keys() else "",
             hkjc_verified=bool(row["hkjc_verified"]),
         )
 

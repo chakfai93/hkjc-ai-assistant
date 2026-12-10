@@ -16,7 +16,7 @@ import re
 
 from .config import Settings
 from .models import AIAnalysisResult, MatchFundamentals, QuantSignal, TrackedMatch
-from .quant_filter import format_line
+from .quant_filter import describe_handicap_zh, format_line, parse_hkjc_hdc_condition
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ SYSTEM_INSTRUCTION = """你是一位資深職業足球亞盤（讓球盤）與�
    - 若盤口模糊、歐亞矛盾、威廉變賠有誘盤嫌疑、首發輪換或基本面不穩 → 果斷設 `approved: false`，並在 `veto_reason` 與 `odds_intent_note` 寫清楚為何略過，這段內容會作為「略過場次簡報」推給用戶參考。
 
 輸出規定：
+- 【嚴格防錯規則】亞盤正負號不可搞反：負數（如 -0.75、-1.25）永遠代表「讓球方（上盤）」；正數（如 +0.75、+1.25）永遠代表「受讓方（下盤）」。請嚴格依照下方【讓球／受讓關係】欄位作答，嚴禁顛倒主客讓球方！
 - 全部文字使用專業、簡潔的香港繁體中文足球術語（如「讓球盤」、「上盤／下盤」、「主客和」、「威廉希爾」、「升盤降水」、「阻上」、「誘盤」）。
 - 嚴格輸出純 JSON，不要附加任何額外解釋或 Markdown 圍欄。"""
 
@@ -49,6 +50,13 @@ def _build_prompt(
     home_line_str = format_line(quant.consensus_home_line)
     away_line_val = round(-quant.consensus_home_line, 2)
     away_line_str = format_line(0.0 if abs(away_line_val) < 1e-9 else away_line_val)
+    handicap_desc = describe_handicap_zh(match.home_team_ch, match.away_team_ch, quant.consensus_home_line)
+    hkjc_line_parsed = parse_hkjc_hdc_condition(match.hkjc_hdc_line)
+    hkjc_anchor_txt = (
+        f"馬會官方讓球主盤：{match.hkjc_hdc_line}（{describe_handicap_zh(match.home_team_ch, match.away_team_ch, hkjc_line_parsed)}）"
+        if match.hkjc_hdc_line and hkjc_line_parsed is not None
+        else "馬會官方讓球盤口：暫未提供參考值"
+    )
 
     home_lineup_txt = (
         f"陣型 {fundamentals.home_lineup.formation} | 首發：{', '.join(fundamentals.home_lineup.starters)}"
@@ -83,9 +91,11 @@ def _build_prompt(
 
 【一、賽事基本資料】
 - 聯賽：{match.league_name}（{'五大聯賽' if match.is_big5 else '日間讓球賽事'}）
-- 對賽：{match.home_team_ch} ({match.home_team}) vs {match.away_team_ch} ({match.away_team})
+- 主隊：{match.home_team_ch} ({match.home_team})
+- 客隊：{match.away_team_ch} ({match.away_team})
 - 開賽時間（香港時間）：{match.kickoff.strftime('%Y-%m-%d %H:%M')}
-- 當前主流亞盤：主隊 {home_line_str} ／ 客隊 {away_line_str}
+- 【讓球／受讓關係（外圍主盤，嚴禁顛倒）】：{handicap_desc}
+- {hkjc_anchor_txt}
 
 【二、亞盤升降、威廉希爾與歐亞賠率走勢】
 - 亞盤三段軌跡（早盤→中盤→臨場）：{quant.ah_trajectory}

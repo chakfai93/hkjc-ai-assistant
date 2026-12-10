@@ -265,7 +265,13 @@ class AssistantOrchestrator:
 
         early_snap = self.db.get_odds_snapshot(fixture_id, stage="EARLY")
         t50_snap = self.db.get_odds_snapshot(fixture_id, stage="T50")
-        quant = evaluate_quant_signal(current_snap, t50_snap, self.settings, early=early_snap)
+        quant = evaluate_quant_signal(
+            current_snap,
+            t50_snap,
+            self.settings,
+            early=early_snap,
+            hkjc_hdc_line=match.hkjc_hdc_line,
+        )
 
         if not quant.has_valid_odds:
             logger.info("[略過 - 無外圍亞盤] %s vs %s：%s", match.home_team_ch, match.away_team_ch, quant.reject_reason)
