@@ -43,6 +43,7 @@ def format_recommendation_card(
     risks_lines = "\n".join(f"⚠️ {html.escape(r)}" for r in ai.risk_warnings) or "⚠️ 留意臨場突發傷情"
     wh_line = quant.william_hill_trajectory or quant.euro_consensus_trajectory or "暫無歐賠走勢"
 
+    quotes_line = " / ".join(quant.quotes_summary[:4]) if quant.quotes_summary else "暫無多莊明細"
     sections = [
         f"<b>⚽ 亞盤深度建議｜{tier_badge}</b>",
         "━━━━━━━━━━━━━━━",
@@ -52,16 +53,19 @@ def format_recommendation_card(
         "",
         f"🎯 <b>建議方向：{html.escape(pick_zh)} ({html.escape(pick_team_en)})</b>{hkjc_line_note}",
         f"📊 <b>外圍參考均賠：</b>{display_odds:.2f} ｜ <b>AI 信心：</b>{ai.confidence_score}/100",
-        f"📉 <b>亞盤軌跡：</b><code>{html.escape(quant.ah_trajectory)}</code>",
-        f"🏦 <b>歐賠／威廉：</b><code>{html.escape(wh_line)}</code>",
+        f"📉 <b>多莊亞盤軌跡：</b><code>{html.escape(quant.ah_trajectory)}</code>",
+        f"🏛️ <b>臨場多莊報價：</b><code>{html.escape(quotes_line)}</code>",
+        f"🏦 <b>威廉希爾歐賠：</b><code>{html.escape(wh_line)}</code>",
         "",
         f"💡 <b>核心結論：</b>{html.escape(ai.summary)}",
     ]
 
     if ai.fundamentals_note:
-        sections.append(f"📋 <b>基本面與近況：</b>{html.escape(ai.fundamentals_note)}")
+        sections.append(f"\n📋 <b>【基本面與最新情報】</b>\n{html.escape(ai.fundamentals_note)}")
     if ai.odds_intent_note:
-        sections.append(f"🔍 <b>盤口與威廉意圖：</b>{html.escape(ai.odds_intent_note)}")
+        sections.append(f"\n🔍 <b>【威廉歐賠與多莊亞盤解讀】</b>\n{html.escape(ai.odds_intent_note)}")
+    if ai.match_script_note:
+        sections.append(f"\n🎬 <b>【劇本與盤口風險推演】</b>\n{html.escape(ai.match_script_note)}")
 
     sections.extend(
         [
@@ -89,21 +93,25 @@ def format_skipped_brief(
     wh_line = quant.william_hill_trajectory or quant.euro_consensus_trajectory or "暫無歐賠資料"
     veto_txt = ai.veto_reason or ai.summary or "綜合勝算未達高命中門檻"
 
+    quotes_line = " / ".join(quant.quotes_summary[:4]) if quant.quotes_summary else "暫無多莊明細"
     lines = [
-        f"<b>⏭️ 略過場次簡報｜信心 {ai.confidence_score}/100（不建議落注）</b>",
+        f"<b>⏭️ 略過場次深度簡報｜信心 {ai.confidence_score}/100（不建議落注）</b>",
         "━━━━━━━━━━━━━━━",
         f"<b>賽事：</b>{html.escape(match.home_team_ch)}（主） vs {html.escape(match.away_team_ch)}（客）（{html.escape(match.league_name)}{hkjc_tag}）",
         f"<b>開賽：</b>{match.kickoff.strftime('%m-%d %H:%M')}（約 {max(1, minutes_to_kickoff)} 分鐘後）{hkjc_line_note}",
-        f"⚖️ <b>主盤關係：</b>{html.escape(handicap_desc)}",
-        f"📉 <b>亞盤：</b><code>{html.escape(quant.ah_trajectory)}</code>",
-        f"🏦 <b>威廉／歐賠：</b><code>{html.escape(wh_line)}</code>",
-        f"🚫 <b>略過原因：</b>{html.escape(veto_txt)}",
+        f"⚖️ <b>全場主盤關係：</b>{html.escape(handicap_desc)}",
+        f"📉 <b>多莊亞盤軌跡：</b><code>{html.escape(quant.ah_trajectory)}</code>",
+        f"🏛️ <b>臨場多莊報價：</b><code>{html.escape(quotes_line)}</code>",
+        f"🏦 <b>威廉希爾歐賠：</b><code>{html.escape(wh_line)}</code>",
+        f"\n🚫 <b>略過原因：</b>{html.escape(veto_txt)}",
     ]
     if ai.fundamentals_note:
-        lines.append(f"📋 <b>基本面簡評：</b>{html.escape(ai.fundamentals_note)}")
+        lines.append(f"\n📋 <b>【基本面與最新情報】</b>\n{html.escape(ai.fundamentals_note)}")
     if ai.odds_intent_note:
-        lines.append(f"🔍 <b>變賠意圖：</b>{html.escape(ai.odds_intent_note)}")
-    return "\n".join(lines)
+        lines.append(f"\n🔍 <b>【威廉歐賠與多莊亞盤解讀】</b>\n{html.escape(ai.odds_intent_note)}")
+    if ai.match_script_note:
+        lines.append(f"\n🎬 <b>【劇本與盤口風險推演】</b>\n{html.escape(ai.match_script_note)}")
+    return "\n".join(lines)[:3950]
 
 
 def format_stats_report(stats_7d: dict, stats_all: dict, title: str = "📊 命中率統計報告") -> str:

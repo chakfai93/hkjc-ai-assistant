@@ -45,15 +45,18 @@ BIG5_TOURNAMENT_KEYWORDS: tuple[str, ...] = (
 )
 
 # Preferred major bookmakers in API-Football v3 (ID -> (name, weight))
-# Includes sharp Asian Handicap bookies + William Hill (7) for European 1X2 intent tracking
+# Asian Handicap uses broad consensus across major houses; 1X2 highlights William Hill (7)
 MAJOR_BOOKMAKERS: dict[int, tuple[str, float]] = {
     4: ("Pinnacle", 1.5),
     8: ("Bet365", 1.3),
     21: ("Sbobet", 1.3),
+    32: ("SBO", 1.3),
     7: ("William Hill", 1.2),
     3: ("Betfair", 1.2),
     2: ("Marathonbet", 1.1),
     11: ("1xBet", 1.0),
+    16: ("BetVictor", 1.0),
+    24: ("Betano", 1.0),
     6: ("Bwin", 0.9),
     1: ("10Bet", 0.9),
 }
@@ -120,6 +123,8 @@ class Settings:
     )
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())
     gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip())
+    ai_enable_web_search: bool = field(default_factory=lambda: _get_bool("AI_ENABLE_WEB_SEARCH", True))
+    ai_web_max_results: int = field(default_factory=lambda: _get_int("AI_WEB_MAX_RESULTS", 5))
 
     timezone_name: str = field(default_factory=lambda: os.getenv("TIMEZONE", "Asia/Hong_Kong").strip())
     notify_before_minutes: int = field(default_factory=lambda: _get_int("NOTIFY_BEFORE_MINUTES", 15))

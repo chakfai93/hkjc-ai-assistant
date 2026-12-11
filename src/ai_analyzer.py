@@ -1,11 +1,11 @@
-"""v2 Deep AI Football Analyst (OpenRouter / DeepSeek / OpenAI / Gemini).
+"""v3 Deep Professional Football Analyst (DeepSeek / OpenRouter + Live Web Search).
 
-Performs comprehensive 5-dimension pre-match analysis:
-1. Fundamentals & home/away split form + H2H
-2. Official starting lineups & injuries
-3. Asian Handicap 3-stage line/water movement
-4. William Hill & European 1X2 odds adjustment intent (Euro-Asian comparison: 阻上/誘下/共振)
-5. High-hit-rate risk vetting (approves only high-conviction picks; generates clear brief for skipped matches)
+Performs a rigorous 5-part pre-match Asian Handicap & European Odds analysis:
+1. Fundamentals, 2026 standings/form, H2H, lineups & live web-searched injury/team news
+2. William Hill (威廉希爾) European 1X2 trajectory & risk-management intent
+3. Multi-bookmaker full-time Asian Handicap consensus, water movement & Euro-Asian conversion
+4. Match script & Asian Handicap outcome/risk simulation (贏全/贏半/走盤/輸盤)
+5. High-hit-rate final verdict (approves high-conviction picks; gives serious analytical brief for skipped games)
 """
 
 from __future__ import annotations
@@ -21,25 +21,34 @@ from .quant_filter import describe_handicap_zh, format_line, parse_hkjc_hdc_cond
 logger = logging.getLogger(__name__)
 
 
-SYSTEM_INSTRUCTION = """你是一位資深職業足球亞盤（讓球盤）與歐賠解盤分析師，專精於結合「基本面、主客近況、歷史交鋒（H2H）、首發傷停、亞盤三段升降盤，以及威廉希爾（William Hill）與主流歐賠的變賠意圖」來篩選高命中率場次。
+SYSTEM_INSTRUCTION = """你是一位資深職業足球亞盤（讓球盤）與歐賠首席解盤師，以邏輯嚴謹、實事求是、絕不敷衍著稱。
+用戶在香港透過馬會投注，重視「高命中率」並接受低水，要求你對每一場比賽都做出**認真、有深度、有理有據的五維專業剖析**，絕不可用幾句空洞套話交差。
 
-你的工作流程（必須逐項嚴謹推理）：
-1. 【基本面與近況】：對比雙方聯賽排名、主場／客場分拆表現、近 5 場攻防效率與入失球、歷史交鋒往績（H2H）及戰意。
-2. 【首發與傷停】：核對官方首發陣容與傷停名單，判斷強隊有否大幅輪換、核心攻防球員是否缺陣。
-3. 【亞盤升降盤解讀】：觀察早盤→中盤→臨場的讓球盤口與水錢變化，辨識真實資金流入（一致降水／升盤）還是退盤升水。
-4. 【威廉希爾與歐亞轉換意圖】：重點剖析威廉希爾（或主流歐賠）主勝／和局／客勝的調整方向與聯動關係，並對照「歐賠折算理論盤口 vs 實際亞盤深淺」：
-   - 歐賠降勝賠＋抬平負賠，且亞盤同步降水／升盤 → 真實看好（歐亞共振）；
-   - 歐賠不動或升勝賠，但亞盤強行升盤／低水 → 警惕造熱誘上；
-   - 歐賠壓低和局賠率，但強隊讓球偏深 → 需防平局失分或贏波輸盤。
-5. 【高命中率決策（寧缺毋濫）】：
-   - 用戶追求高命中率、接受低水，只在乎買中率高、爆冷機率低。
-   - 若基本面、盤口與威廉變賠意圖**高度一致且無重大紅旗** → `approved: true`，可自由選擇你認為勝算最高的一方（主隊或客隊皆可，不必盲從低水方！若下盤受讓更穩亦可推薦受讓方），並給出 76–95 信心分。
-   - 若盤口模糊、歐亞矛盾、威廉變賠有誘盤嫌疑、首發輪換或基本面不穩 → 果斷設 `approved: false`，並在 `veto_reason` 與 `odds_intent_note` 寫清楚為何略過，這段內容會作為「略過場次簡報」推給用戶參考。
+你的五步解盤框架（每步都必須認真分析）：
+1. 【基本面、近況與最新情報】：
+   - 優先結合已提供的結構化數據（主客場戰績、近 5 場得失球、H2H、官方首發與傷停）；
+   - 若已啟用聯網搜尋，**請主動檢索兩隊當前賽季最新聯賽積分榜排名、近 5 場實際比分、最新臨場傷停／停賽、賽程密集度與戰意（爭冠／護級／盃賽留力）**，明確寫出具體事實與數據，不說空話。
+2. 【威廉希爾（William Hill）歐賠變賠深度拆解】：
+   - 重點觀察威廉希爾初盤→中盤→臨場的主勝、和局、客勝三項聯動：
+     - 降主勝＋抬平負 → 真實看高主隊；
+     - 降主勝同時壓低和賠 → 莊家在防平局，讓深盤須極度警惕「贏波輸盤或悶和」；
+     - 升強隊勝賠＋降弱隊不敗賠率 → 強隊存在輪換、體能或基本面硬傷。
+3. 【多間外圍大莊亞盤升降盤與歐亞轉換驗證】：
+   - 對比 Pinnacle、Bet365、SBO、Marathonbet、1xBet 等多間主流大莊的全場亞盤共識與水位變化，並核對馬會官方主盤口。
+   - 比較「威廉歐賠折算理論盤口」與「外圍多莊實際主盤口」：
+     - 歐亞共振（威廉降勝賠＋多莊同步升盤或降水）→ 高勝算信號；
+     - 開深阻上 vs 開淺誘上 → 必須結合基本面與水位變化分辨真偽，不可見到差異就盲目喊誘盤。
+4. 【比賽劇本與亞盤風險推演】：
+   - 推演雙方戰術風格（控球壓迫 vs 防守反擊、結合大小球盤口判斷節奏）、最可能比分區間，並指出在當前讓球盤口下「贏全／贏半／走盤／輸盤」的最大風險點。
+5. 【高命中率最終決策（寧缺毋濫但評分客觀）】：
+   - 嚴格遵守亞盤正負號：**負數（如 -0.25、-0.75、-1.5）永遠是讓球方（上盤）；正數（如 +0.25、+0.75）永遠是受讓方（下盤），嚴禁顛倒！**
+   - 你可以推薦上盤讓球方，也可以在數據支持時推薦下盤受讓方。
+   - 信心分數請根據真實證據客觀給分（例如 45–92 分），**不要輕易打 0 分**，除非完全沒有任何賠率與基本面資訊。
+   - 只有當基本面、威廉歐賠與多莊亞盤高度共振且無致命紅旗時才設 `approved: true`（信心 >= 76）；否則設 `approved: false` 並寫出有參考價值的專業略過分析。
 
 輸出規定：
-- 【嚴格防錯規則】亞盤正負號不可搞反：負數（如 -0.75、-1.25）永遠代表「讓球方（上盤）」；正數（如 +0.75、+1.25）永遠代表「受讓方（下盤）」。請嚴格依照下方【讓球／受讓關係】欄位作答，嚴禁顛倒主客讓球方！
-- 全部文字使用專業、簡潔的香港繁體中文足球術語（如「讓球盤」、「上盤／下盤」、「主客和」、「威廉希爾」、「升盤降水」、「阻上」、「誘盤」）。
-- 嚴格輸出純 JSON，不要附加任何額外解釋或 Markdown 圍欄。"""
+- 全部文字使用專業、流暢的香港繁體中文足球術語。
+- 嚴格輸出純 JSON（不加 Markdown 圍欄或額外文字），各分析欄位請寫得紮實具體（每欄 80–160 字為佳，絕不敷衍）。"""
 
 
 def _build_prompt(
@@ -61,60 +70,60 @@ def _build_prompt(
     home_lineup_txt = (
         f"陣型 {fundamentals.home_lineup.formation} | 首發：{', '.join(fundamentals.home_lineup.starters)}"
         if fundamentals.home_lineup and fundamentals.home_lineup.starters
-        else "暫未公佈官方首發"
+        else "API 暫未回傳官方首發（若可聯網請查最新預測首發／陣容新聞）"
     )
     away_lineup_txt = (
         f"陣型 {fundamentals.away_lineup.formation} | 首發：{', '.join(fundamentals.away_lineup.starters)}"
         if fundamentals.away_lineup and fundamentals.away_lineup.starters
-        else "暫未公佈官方首發"
+        else "API 暫未回傳官方首發（若可聯網請查最新預測首發／陣容新聞）"
     )
 
-    home_inj = ", ".join(fundamentals.home_injuries) if fundamentals.home_injuries else "無已知重大傷停"
-    away_inj = ", ".join(fundamentals.away_injuries) if fundamentals.away_injuries else "無已知重大傷停"
+    home_inj = ", ".join(fundamentals.home_injuries) if fundamentals.home_injuries else "API 暫無傷停紀錄（請結合聯網新聞核實）"
+    away_inj = ", ".join(fundamentals.away_injuries) if fundamentals.away_injuries else "API 暫無傷停紀錄（請結合聯網新聞核實）"
 
     home_standing = (
         f"排名第 {fundamentals.home_rank}，積分 {fundamentals.home_points}，"
         f"得失球差 {fundamentals.home_goals_diff}，近期戰績 {fundamentals.home_form or '未知'}"
         if fundamentals.home_rank is not None
-        else f"近期戰績 {fundamentals.home_form or '暫無積分榜資料'}"
+        else f"近期戰績 {fundamentals.home_form or 'API 免費版暫無本季積分榜，請主動聯網搜尋最新聯賽排名與近5場戰績'}"
     )
     away_standing = (
         f"排名第 {fundamentals.away_rank}，積分 {fundamentals.away_points}，"
         f"得失球差 {fundamentals.away_goals_diff}，近期戰績 {fundamentals.away_form or '未知'}"
         if fundamentals.away_rank is not None
-        else f"近期戰績 {fundamentals.away_form or '暫無積分榜資料'}"
+        else f"近期戰績 {fundamentals.away_form or 'API 免費版暫無本季積分榜，請主動聯網搜尋最新聯賽排名與近5場戰績'}"
     )
 
-    h2h_text = "；".join(fundamentals.h2h_records) if fundamentals.h2h_records else "暫無近期對賽紀錄"
+    h2h_text = "；".join(fundamentals.h2h_records) if fundamentals.h2h_records else "API 暫無對賽紀錄（可聯網補充近期交鋒）"
 
-    return f"""請對以下馬會讓球賽事進行全面深度解盤，並嚴格按指定 JSON 格式回覆：
+    return f"""請對以下馬會讓球賽事進行**認真、紮實的五維深度解盤**（如系統已開啟聯網功能，請先檢索 `{match.home_team} vs {match.away_team}` 最新積分榜、近況、傷停與戰意新聞），並嚴格按指定 JSON 格式回覆：
 
-【一、賽事基本資料】
+【一、賽事基本資料與主盤口（已做數學返還率驗證）】
 - 聯賽：{match.league_name}（{'五大聯賽' if match.is_big5 else '日間讓球賽事'}）
 - 主隊：{match.home_team_ch} ({match.home_team})
 - 客隊：{match.away_team_ch} ({match.away_team})
 - 開賽時間（香港時間）：{match.kickoff.strftime('%Y-%m-%d %H:%M')}
-- 【讓球／受讓關係（外圍主盤，嚴禁顛倒）】：{handicap_desc}
+- 【外圍多莊全場主盤口（嚴禁顛倒讓球與受讓）】：{handicap_desc}
 - {hkjc_anchor_txt}
 
-【二、亞盤升降、威廉希爾與歐亞賠率走勢】
-- 亞盤三段軌跡（早盤→中盤→臨場）：{quant.ah_trajectory}
-- 威廉希爾歐賠走勢：{quant.william_hill_trajectory}
+【二、威廉希爾歐賠 ＋ 多間主流大莊全場亞盤走勢】
+- 多莊全場亞盤三段軌跡（早盤→中盤→臨場）：{quant.ah_trajectory}
+- 威廉希爾歐賠（1X2）走勢：{quant.william_hill_trajectory}
 - 主流歐賠均價走勢：{quant.euro_consensus_trajectory}
 - 歐亞轉換對照：{quant.euro_asian_comparison}
 - 大小球市場背景：{quant.ou_summary}
-- 當前各大莊亞盤報價：{' | '.join(quant.quotes_summary)}
-- 量化初評參考：{quant.score}/100（低水傾向方：{quant.recommended_side or '無'}，均賠 {quant.avg_pick_odds:.2f}；{'；'.join(quant.reasons) or '無特別異動'}）
+- 臨場各間主流大莊亞盤報價（不限單一公司）：{' | '.join(quant.quotes_summary)}
+- 量化初評指標：{quant.score}/100（低水傾向方：{quant.recommended_side or '無'}，均賠 {quant.avg_pick_odds:.2f}；{'；'.join(quant.reasons) or '盤口平穩'}）
 
-【三、基本面、主客近況與對賽往績】
-- 主隊總排名與近況：{home_standing}
+【三、API 基本面、主客分拆與對賽往績】
+- 主隊積分與近況：{home_standing}
 - 主隊主場分拆：{fundamentals.home_home_record or '暫無'}
-- 主隊近 5 場表現：{fundamentals.home_last5_summary or '暫無'}
-- 客隊總排名與近況：{away_standing}
+- 主隊近 5 場攻防：{fundamentals.home_last5_summary or '暫無'}
+- 客隊積分與近況：{away_standing}
 - 客隊客場分拆：{fundamentals.away_away_record or '暫無'}
-- 客隊近 5 場表現：{fundamentals.away_last5_summary or '暫無'}
-- 雙方攻防與數據對比：{fundamentals.comparison_summary or '暫無'}
-- 統計模型勝率分佈：{fundamentals.prediction_percents or '暫無'}（參考建議：{fundamentals.prediction_advice or '無'}）
+- 客隊近 5 場攻防：{fundamentals.away_last5_summary or '暫無'}
+- 攻防數據對比：{fundamentals.comparison_summary or '暫無'}
+- 統計模型參考：{fundamentals.prediction_percents or '暫無'}（{fundamentals.prediction_advice or '無'}）
 - 歷史交鋒 (H2H)：{h2h_text}
 
 【四、臨場首發與傷停】
@@ -123,19 +132,20 @@ def _build_prompt(
 - 主隊傷停：{home_inj}
 - 客隊傷停：{away_inj}
 
-請輸出純 JSON（所有欄位必填）：
+請輸出純 JSON（所有欄位必填，內容務必具體深入，不可敷衍）：
 {{
   "approved": true 或 false,
-  "confidence_score": 0 到 100 的整數,
+  "confidence_score": 0 到 100 的客觀整數（勿隨意給 0）,
   "confidence_tier": "HIGH" 或 "MEDIUM" 或 "REJECT",
   "recommended_side": "HOME" 或 "AWAY",
-  "recommended_line": "對應所選方向的讓球盤口，例如 {home_line_str}（若選主隊）或 {away_line_str}（若選客隊）",
-  "summary": "一句話總結核心結論（40字內）",
-  "fundamentals_note": "精準簡評雙方主客近況、攻防差距、H2H 與首發傷停（60字內）",
-  "odds_intent_note": "精準剖析亞盤升降盤與威廉希爾／歐賠變賠意圖（阻上、誘盤、防平或歐亞共振，70字內）",
-  "key_reasons": ["重點理據1", "重點理據2", "重點理據3"],
-  "risk_warnings": ["主要風險點1", "主要風險點2"],
-  "veto_reason": "若 approved=false，具體說明為何建議略過（50字內）；若 approved=true 留空字串"
+  "recommended_line": "{home_line_str}（若選主隊）或 {away_line_str}（若選客隊）",
+  "summary": "精煉核心判斷結論（50-70字）",
+  "fundamentals_note": "詳細剖析雙方最新積分排名、主客近5場狀態、得失球、H2H、首發傷停與戰意（100-160字）",
+  "odds_intent_note": "詳細拆解威廉希爾主/和/客三項變賠意圖，以及多間大莊亞盤早盤到臨場的升降盤與歐亞轉換邏輯（100-160字）",
+  "match_script_note": "推演比賽節奏、最可能比分區間，以及本讓球盤口下的贏全/贏半/走盤/爆冷風險（80-120字）",
+  "key_reasons": ["核心理據1（具體數據或盤口證據）", "核心理據2", "核心理據3"],
+  "risk_warnings": ["具體風險點1", "具體風險點2"],
+  "veto_reason": "若 approved=false，明確說明哪一項關鍵因素令這場未達高命中標準（60-100字）；若 approved=true 留空字串"
 }}"""
 
 
@@ -151,9 +161,9 @@ def _extract_json(text: str) -> dict:
 
 
 class AIAnalyzer:
-    """Supports any OpenAI-compatible API (OpenRouter, DeepSeek, Groq, Qwen) plus Gemini."""
+    """Supports OpenRouter (+ optional live web search plugin), DeepSeek, Groq, OpenAI, and Gemini."""
 
-    def __init__(self, settings: Settings, timeout_seconds: float = 55.0) -> None:
+    def __init__(self, settings: Settings, timeout_seconds: float = 95.0) -> None:
         self.settings = settings
         self.timeout = timeout_seconds
         self._gemini_client = None
@@ -165,6 +175,7 @@ class AIAnalyzer:
         self,
         prompt: str,
         system_instruction: str = SYSTEM_INSTRUCTION,
+        enable_web: bool = False,
     ) -> tuple[str, str]:
         if not self.settings.ai_api_key:
             raise RuntimeError("尚未設定 AI_API_KEY（可使用 OpenRouter / DeepSeek / Groq 金鑰）")
@@ -179,26 +190,37 @@ class AIAnalyzer:
             "X-Title": "HKJC Asian Handicap Assistant",
         }
 
-        # Build candidate models: configured model first, plus automatic OpenRouter free router fallback
+        is_openrouter = "openrouter.ai" in self.settings.ai_base_url.lower()
         models_to_try = [self.settings.ai_model]
-        if "openrouter.ai" in self.settings.ai_base_url.lower() and "openrouter/free" not in models_to_try:
+        if is_openrouter and "openrouter/free" not in models_to_try:
             models_to_try.append("openrouter/free")
 
         last_error: Exception | None = None
         for model_slug in models_to_try:
-            payload = {
+            payload: dict = {
                 "model": model_slug,
-                "temperature": 0.2,
+                "temperature": 0.25,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt},
                 ],
             }
+            if enable_web and is_openrouter and self.settings.ai_enable_web_search:
+                payload["plugins"] = [{"id": "web", "max_results": self.settings.ai_web_max_results}]
+
             try:
                 with httpx.Client(timeout=self.timeout) as client:
                     resp = client.post(url, headers=headers, json=payload)
-                    # Some free models reject response_format; retry once without it
+
+                    # Gracefully retry without plugins or response_format if a provider rejects either
+                    if resp.status_code == 400 and (
+                        "plugins" in resp.text.lower() or "web" in resp.text.lower()
+                    ):
+                        logger.warning("模型 %s 暫不支援 web plugin，改以純數據模式重試", model_slug)
+                        payload.pop("plugins", None)
+                        resp = client.post(url, headers=headers, json=payload)
+
                     if resp.status_code == 400 and (
                         "response_format" in resp.text or "json" in resp.text.lower()
                     ):
@@ -240,23 +262,6 @@ class AIAnalyzer:
         assert last_error is not None
         raise last_error
 
-    def health_check(self) -> tuple[bool, str]:
-        """Run a tiny JSON ping to verify AI API key & model are live."""
-        ping_prompt = '請只回覆純 JSON：{"ok": true}'
-        try:
-            if self._use_gemini():
-                raw, used_model = self._call_gemini(ping_prompt)
-            else:
-                raw, used_model = self._call_openai_compatible(
-                    ping_prompt, system_instruction="你是一個測試助手，只輸出合法 JSON。"
-                )
-            parsed = _extract_json(raw)
-            if parsed.get("ok") is True or isinstance(parsed, dict):
-                return True, used_model
-            return False, f"回應格式異常：{raw[:120]}"
-        except Exception as exc:
-            return False, str(exc)
-
     def _call_gemini(self, prompt: str) -> tuple[str, str]:
         api_key = self.settings.gemini_api_key or self.settings.ai_api_key
         if not api_key:
@@ -273,10 +278,29 @@ class AIAnalyzer:
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_INSTRUCTION,
                 response_mime_type="application/json",
-                temperature=0.2,
+                temperature=0.25,
             ),
         )
         return str(response.text or "{}"), model_name
+
+    def health_check(self) -> tuple[bool, str]:
+        """Run a tiny JSON ping (without web search) to verify AI API key & model are live."""
+        ping_prompt = '請只回覆純 JSON：{"ok": true}'
+        try:
+            if self._use_gemini():
+                raw, used_model = self._call_gemini(ping_prompt)
+            else:
+                raw, used_model = self._call_openai_compatible(
+                    ping_prompt,
+                    system_instruction="你是一個測試助手，只輸出合法 JSON。",
+                    enable_web=False,
+                )
+            parsed = _extract_json(raw)
+            if parsed.get("ok") is True or isinstance(parsed, dict):
+                return True, used_model
+            return False, f"回應格式異常：{raw[:120]}"
+        except Exception as exc:
+            return False, str(exc)
 
     def analyze(
         self,
@@ -289,7 +313,7 @@ class AIAnalyzer:
         if self._use_gemini():
             raw_text, used_model = self._call_gemini(prompt)
         else:
-            raw_text, used_model = self._call_openai_compatible(prompt)
+            raw_text, used_model = self._call_openai_compatible(prompt, enable_web=True)
 
         parsed = _extract_json(raw_text)
 
@@ -320,9 +344,10 @@ class AIAnalyzer:
             confidence_tier=tier,  # type: ignore[arg-type]
             recommended_side=side,  # type: ignore[arg-type]
             recommended_line=line_str,
-            summary=str(parsed.get("summary") or "完成深度解盤分析。"),
+            summary=str(parsed.get("summary") or "完成五維深度解盤分析。"),
             fundamentals_note=str(parsed.get("fundamentals_note") or ""),
             odds_intent_note=str(parsed.get("odds_intent_note") or ""),
+            match_script_note=str(parsed.get("match_script_note") or ""),
             key_reasons=[str(x) for x in (parsed.get("key_reasons") or [])][:4],
             risk_warnings=[str(x) for x in (parsed.get("risk_warnings") or [])][:3],
             veto_reason=str(parsed.get("veto_reason") or ""),

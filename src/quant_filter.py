@@ -77,6 +77,12 @@ def parse_hkjc_hdc_condition(condition: str) -> Optional[float]:
 def _group_by_line(quotes: list[BookmakerAHQuote]) -> dict[float, list[BookmakerAHQuote]]:
     grouped: dict[float, dict[int, BookmakerAHQuote]] = defaultdict(dict)
     for q in quotes:
+        # Mathematical sanity filter: reject any corrupted pair whose overround is outside [0.98, 1.16]
+        if q.home_odds <= 1.01 or q.away_odds <= 1.01:
+            continue
+        overround = (1.0 / q.home_odds) + (1.0 / q.away_odds)
+        if not (0.98 <= overround <= 1.16):
+            continue
         grouped[q.home_line][q.bookmaker_id] = q
     return {line: list(bk_map.values()) for line, bk_map in grouped.items()}
 

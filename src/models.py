@@ -152,6 +152,7 @@ class AIAnalysisResult:
     summary: str
     fundamentals_note: str = ""
     odds_intent_note: str = ""
+    match_script_note: str = ""
     key_reasons: list[str] = field(default_factory=list)
     risk_warnings: list[str] = field(default_factory=list)
     veto_reason: str = ""

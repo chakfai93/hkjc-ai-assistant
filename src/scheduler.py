@@ -365,23 +365,31 @@ class AssistantOrchestrator:
         )
 
     def run_settlement_batch(self) -> int:
-        """Batch settle finished matches in 1 API call and notify results."""
-        cutoff = datetime.now(self.settings.tz) - timedelta(minutes=145)
+        """Free-plan-safe batch settlement using cached date queries (eliminates blocked fixtures?ids= leak)."""
+        now = datetime.now(self.settings.tz)
+        cutoff = now - timedelta(minutes=145)
         pending = self.db.get_pending_settlements(cutoff)
         if not pending:
             return 0
 
-        fixture_ids = [r.fixture_id for r in pending]
-        try:
-            fixtures = self.football_api.fetch_fixtures_by_ids(fixture_ids)
-        except Exception as exc:
-            logger.warning("批量抓取結算賽果失敗：%s", exc)
+        # Group pending matches by HKT date; void anything older than 36h (outside API-Football 3-day free window)
+        active_pending: list[RecommendationRecord] = []
+        dates_to_fetch: set[str] = set()
+        for rec in pending:
+            if (now - rec.kickoff) > timedelta(hours=36):
+                self.db.settle_recommendation(rec.id or 0, "VOID", None, None, 0.0)
+                continue
+            active_pending.append(rec)
+            dates_to_fetch.add(rec.kickoff.strftime("%Y-%m-%d"))
+
+        if not active_pending:
             return 0
 
+        fixtures = self.football_api.fetch_fixtures_by_dates(sorted(dates_to_fetch))
         by_id = {int((fx.get("fixture") or {}).get("id", 0)): fx for fx in fixtures}
         settled_count = 0
 
-        for rec in pending:
+        for rec in active_pending:
             fx = by_id.get(rec.fixture_id)
             if not fx:
                 continue
@@ -472,7 +480,7 @@ class AssistantOrchestrator:
         )
         self.scheduler.add_job(
             self.run_settlement_batch,
-            trigger=IntervalTrigger(minutes=30),
+            trigger=IntervalTrigger(minutes=60),
             id="periodic_settlement",
             replace_existing=True,
         )
@@ -495,10 +503,11 @@ class AssistantOrchestrator:
         ai_status = self.test_ai_connection()
         startup_summary = self.sync_schedule()
         self.notifier.send_message(
-            f"🚀 <b>亞盤深度解盤 AI 助手 (v2) 已啟動</b>\n"
+            f"🚀 <b>亞盤深度解盤 AI 助手 (v3 聯網專業版) 已啟動</b>\n"
             f"• 範圍：五大聯賽全時段 + 日間讓球盤（{self.settings.daytime_start_hour:02d}:00-"
             f"{self.settings.daytime_end_hour:02d}:59）\n"
-            f"• 模式：三段全市場快照（早盤→T-50m→T-15m）＋威廉變賠與深度基本面解盤\n"
+            f"• 盤口引擎：全場多莊亞盤（返還率數學驗證）＋威廉希爾歐賠三段追蹤＋馬會主盤錨點\n"
+            f"• AI 模式：五段式專業長評{'＋即時聯網查最新近況/傷停' if self.settings.ai_enable_web_search else ''}\n"
             f"• 推送：開賽前 {self.settings.notify_before_minutes} 分鐘（含略過場次簡報）\n"
             f"• {ai_status}\n"
             f"• {startup_summary}"

@@ -9,8 +9,6 @@ import time
 from datetime import datetime
 from typing import Literal, Optional
 
-import httpx
-
 from .config import MAJOR_BOOKMAKERS, Settings
 from .db import Database
 from .models import (
@@ -95,6 +93,8 @@ class APIFootballClient:
             ),
         }
         url = f"{API_FOOTBALL_BASE}/{endpoint.lstrip('/')}"
+        import httpx
+
         data: dict = {}
         for attempt in range(2):
             self._wait_rate_limit_slot()
@@ -123,19 +123,39 @@ class APIFootballClient:
             self.db.set_cache(cache_key, data, ttl_minutes=ttl_minutes)
         return data
 
-    def fetch_fixtures_by_date(self, date_str: str) -> list[dict]:
+    def fetch_fixtures_by_date(self, date_str: str, ttl_minutes: int = 180) -> list[dict]:
         """Fetch all global fixtures for a date (HKT) using 1 cached call."""
         data = self._request(
             "fixtures",
             params={"date": date_str, "timezone": self.settings.timezone_name},
             cache_key=f"fixtures:{date_str}",
-            ttl_minutes=180,
+            ttl_minutes=ttl_minutes,
             priority="CRITICAL",
         )
         return data.get("response") or []
 
+    def fetch_fixtures_by_dates(self, date_strs: list[str]) -> list[dict]:
+        """Free-plan-safe batch lookup by date (replaces blocked fixtures?ids= parameter)."""
+        results: list[dict] = []
+        for date_str in sorted(set(date_strs)):
+            try:
+                # 25-minute cache for settlement checks so repeated runs don't waste quota
+                data = self._request(
+                    "fixtures",
+                    params={"date": date_str, "timezone": self.settings.timezone_name},
+                    cache_key=f"fixtures_settle:{date_str}",
+                    ttl_minutes=25,
+                    priority="HIGH",
+                )
+                results.extend(data.get("response") or [])
+            except APIQuotaExceeded as exc:
+                logger.info("[結算節流] %s", exc)
+            except Exception as exc:
+                logger.warning("按日期查詢結算賽果失敗 (%s)：%s", date_str, exc)
+        return results
+
     def fetch_fixtures_by_ids(self, fixture_ids: list[int]) -> list[dict]:
-        """Batch fetch up to 20 fixtures in 1 single API call for post-match settlement."""
+        """Legacy helper kept for backward compatibility (avoid on Free Plan)."""
         if not fixture_ids:
             return []
         results: list[dict] = []
@@ -388,27 +408,86 @@ class APIFootballClient:
                 fundamentals.h2h_records.append(f"{fx_date} {hn} {hg}-{ag} {an}")
 
     @staticmethod
+    def _is_valid_two_way_pair(home_odds: float, away_odds: float) -> bool:
+        """Mathematical overround check: any real 2-way Asian Handicap pair has 1/h + 1/a in [0.98, 1.16]."""
+        if home_odds <= 1.01 or away_odds <= 1.01:
+            return False
+        overround = (1.0 / home_odds) + (1.0 / away_odds)
+        return 0.98 <= overround <= 1.16
+
+    @staticmethod
+    def _pair_bookmaker_ah_lines(
+        home_raw: dict[float, float],
+        away_raw: dict[float, float],
+    ) -> list[tuple[float, float, float]]:
+        """Auto-detect whether a bookmaker uses same-sign (Home +0.25 <-> Away +0.25) or
+        opposite-sign (Home +0.25 <-> Away -0.25) convention via strict overround math,
+        and verify monotonicity (higher home_line => lower home_odds).
+        """
+        same_pairs: list[tuple[float, float, float]] = []
+        for ln, h_odd in home_raw.items():
+            a_odd = away_raw.get(ln)
+            if a_odd is not None and APIFootballClient._is_valid_two_way_pair(h_odd, a_odd):
+                norm_ln = 0.0 if abs(ln) < 1e-9 else round(ln, 2)
+                same_pairs.append((norm_ln, h_odd, a_odd))
+
+        opp_pairs: list[tuple[float, float, float]] = []
+        for ln, h_odd in home_raw.items():
+            opp_ln = 0.0 if abs(ln) < 1e-9 else round(-ln, 2)
+            a_odd = away_raw.get(opp_ln)
+            if a_odd is not None and APIFootballClient._is_valid_two_way_pair(h_odd, a_odd):
+                norm_ln = 0.0 if abs(ln) < 1e-9 else round(ln, 2)
+                opp_pairs.append((norm_ln, h_odd, a_odd))
+
+        if not same_pairs and not opp_pairs:
+            return []
+
+        def _quality(pairs: list[tuple[float, float, float]]) -> tuple[int, float]:
+            avg_dist = sum(abs(((1.0 / h) + (1.0 / a)) - 1.05) for _, h, a in pairs) / len(pairs)
+            return (len(pairs), -avg_dist)
+
+        if same_pairs and (not opp_pairs or _quality(same_pairs) >= _quality(opp_pairs)):
+            chosen = same_pairs
+        else:
+            chosen = opp_pairs
+
+        # Monotonicity check: receiving MORE goals (larger home_line) MUST mean LOWER home_odds.
+        if len(chosen) >= 2:
+            by_ln = sorted(chosen, key=lambda x: x[0])
+            lowest_ln, lowest_h, _ = by_ln[0]
+            highest_ln, highest_h, _ = by_ln[-1]
+            if highest_ln > lowest_ln and highest_h > lowest_h + 0.05:
+                # Sign convention was inverted; flip line signs so negative = Home gives goals
+                chosen = [(0.0 if abs(ln) < 1e-9 else round(-ln, 2), h, a) for ln, h, a in chosen]
+
+        return chosen
+
+    @staticmethod
     def _parse_ah_quotes(response_items: list[dict]) -> list[BookmakerAHQuote]:
-        """Parse API-Football Asian Handicap odds into paired (home_line, home_odds, away_odds) quotes."""
+        """Parse ONLY Full-Time Asian Handicap (bet.id == 4) with strict overround & balance validation."""
         quotes: list[BookmakerAHQuote] = []
+        seen_bookies: set[int] = set()
 
         for item in response_items:
             for bk in item.get("bookmakers") or []:
                 bk_id = int(bk.get("id", 0))
+                if bk_id in seen_bookies:
+                    continue
                 if bk_id in MAJOR_BOOKMAKERS:
                     bk_name, weight = MAJOR_BOOKMAKERS[bk_id]
                 else:
                     bk_name = str(bk.get("name", f"Bookie-{bk_id}"))
-                    weight = 0.7
+                    weight = 0.8
 
                 for bet in bk.get("bets") or []:
-                    if int(bet.get("id", 0)) != ASIAN_HANDICAP_BET_ID and "asian handicap" not in str(
-                        bet.get("name", "")
-                    ).lower():
+                    # STRICTLY Full-Time Asian Handicap ONLY (excludes 1st Half bet=18 / 2nd Half bet=19!)
+                    bet_id = int(bet.get("id", 0))
+                    bet_name = str(bet.get("name", "")).strip().lower()
+                    if bet_id != ASIAN_HANDICAP_BET_ID and bet_name != "asian handicap":
                         continue
 
-                    home_by_line: dict[float, float] = {}
-                    away_by_home_line: dict[float, float] = {}
+                    home_raw: dict[float, float] = {}
+                    away_raw: dict[float, float] = {}
 
                     for val in bet.get("values") or []:
                         label = str(val.get("value", "")).strip()
@@ -421,53 +500,46 @@ class APIFootballClient:
                         if not m:
                             continue
                         side_word = m.group(1).lower()
-                        line_num = float(m.group(2))
+                        line_num = round(float(m.group(2)), 2)
+                        if abs(line_num) < 1e-9:
+                            line_num = 0.0
 
                         if side_word == "home":
-                            home_by_line[line_num] = odd_val
+                            home_raw[line_num] = odd_val
                         else:
-                            home_equiv = round(-line_num, 2)
-                            if home_equiv == 0.0:
-                                home_equiv = 0.0
-                            away_by_home_line[home_equiv] = odd_val
+                            away_raw[line_num] = odd_val
 
-                    paired_lines = sorted(
-                        set(home_by_line.keys()) & set(away_by_home_line.keys()),
-                        key=lambda ln: abs(home_by_line[ln] - away_by_home_line[ln]),
-                    )
-                    if not paired_lines:
+                    valid_pairs = APIFootballClient._pair_bookmaker_ah_lines(home_raw, away_raw)
+                    if not valid_pairs:
                         continue
 
-                    # Filter strictly to true balanced main Asian Handicap lines (rejects DNB / alternate side-lines like 0 @ 1.43/2.55)
-                    balanced_lines = [
-                        ln
-                        for ln in paired_lines
-                        if 1.60 <= home_by_line[ln] <= 2.50
-                        and 1.60 <= away_by_home_line[ln] <= 2.50
-                        and abs(home_by_line[ln] - away_by_home_line[ln]) <= 0.55
-                    ]
-                    if balanced_lines:
-                        best_bal = abs(home_by_line[balanced_lines[0]] - away_by_home_line[balanced_lines[0]])
-                        selected_lines = [
-                            ln
-                            for ln in balanced_lines[:2]
-                            if abs(home_by_line[ln] - away_by_home_line[ln]) <= best_bal + 0.18
-                        ]
-                    else:
-                        # Fallback: only keep the single most balanced line if nothing met strict balance
-                        selected_lines = paired_lines[:1]
+                    # Sort by tightest odds balance first so the true main line (e.g. 1.90/1.94) comes first
+                    valid_pairs.sort(key=lambda x: abs(x[1] - x[2]))
 
-                    for ln in selected_lines:
+                    balanced = [
+                        p
+                        for p in valid_pairs
+                        if 1.60 <= p[1] <= 2.50 and 1.60 <= p[2] <= 2.50 and abs(p[1] - p[2]) <= 0.55
+                    ]
+                    if balanced:
+                        best_bal = abs(balanced[0][1] - balanced[0][2])
+                        selected = [p for p in balanced[:3] if abs(p[1] - p[2]) <= best_bal + 0.25]
+                    else:
+                        selected = valid_pairs[:1]
+
+                    seen_bookies.add(bk_id)
+                    for ln, h_odd, a_odd in selected:
                         quotes.append(
                             BookmakerAHQuote(
                                 bookmaker_id=bk_id,
                                 bookmaker_name=bk_name,
                                 weight=weight,
                                 home_line=ln,
-                                home_odds=home_by_line[ln],
-                                away_odds=away_by_home_line[ln],
+                                home_odds=h_odd,
+                                away_odds=a_odd,
                             )
                         )
+                    break
         return quotes
 
     @staticmethod
